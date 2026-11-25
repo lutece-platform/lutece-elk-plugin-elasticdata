@@ -250,21 +250,7 @@ public class ManageElasticDataJspBean extends AbstractManageJspBean<Integer, Ind
      */
     String getJsonStatus( String strDataSourceId )
     {
-        DataSource dataSource = DataSourceService.getDataSource( strDataSourceId );
-        if ( dataSource == null )
-        {
-            AppLogService.info( "Index status requested for an unknown data source '{}'", strDataSourceId );
-            return JSON_EMPTY_STATUS;
-        }
-        try
-        {
-            return _mapper.writeValueAsString( dataSource.getIndexingStatus( ) );
-        }
-        catch( JsonProcessingException e )
-        {
-            AppLogService.error( "Unable to serialize index status", e );
-            return StringUtils.EMPTY;
-        }
+        return IndexingElasticDataJspBean.getJsonStatus( strDataSourceId );
     }
 
        /**

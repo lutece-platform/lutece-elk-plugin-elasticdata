@@ -1,2 +1,2 @@
-${ pageContext.setAttribute( 'strContent', manageElasticDataJspBean.processController( pageContext.request , pageContext.response ) ) }
+${ pageContext.setAttribute( 'strContent', indexingElasticDataJspBean.processController( pageContext.request , pageContext.response ) ) }
 ${ pageContext.getAttribute( 'strContent' ) }
