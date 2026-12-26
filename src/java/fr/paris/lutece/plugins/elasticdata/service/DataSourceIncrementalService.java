@@ -40,6 +40,8 @@ import java.util.stream.Collectors;
 
 import org.json.JSONArray;
 
+import org.apache.commons.lang3.StringUtils;
+
 import fr.paris.lutece.plugins.elasticdata.business.DataObject;
 import fr.paris.lutece.plugins.elasticdata.business.DataSource;
 import fr.paris.lutece.plugins.elasticdata.business.IndexerAction;
@@ -83,7 +85,7 @@ public final class DataSourceIncrementalService
             {
 
                 AppLogService.error( e.getMessage( ), e );
-                builder.append( e.getMessage( ) );
+                builder.append( DataSourceService.MESSAGE_ERROR );
             }
             builder.append( dataSource.getIndexingStatus( ).getSbLogs( ).toString( ) ).append( "\n" );
 
@@ -110,7 +112,7 @@ public final class DataSourceIncrementalService
                 }
                 catch( ElasticClientException e )
                 {
-                    dataSource.getIndexingStatus( ).getSbLogs( ).append( e.getMessage( ) ).append( e );
+                    dataSource.getIndexingStatus( ).getSbLogs( ).append( DataSourceService.MESSAGE_ERROR );
                     AppLogService.error( "Process incremental indexing error: ", e );
 
                 }
@@ -233,7 +235,7 @@ public final class DataSourceIncrementalService
                 {
                     TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
                     String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
-                    AppLogService.debug( "ElasticData : Response of the posted bulk request : {}", strResponse );
+                    AppLogService.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
 
                     IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
                     listIdResource.clear( );
@@ -291,7 +293,7 @@ public final class DataSourceIncrementalService
                     for ( DataObject batchObject : listBatch )
                     {
                         String strResponse = elastic.partialUpdate( dataSource.getTargetIndexName( ), batchObject.getId( ), batchObject );
-                        AppLogService.debug( "ElasticData : Response of the partial update : {}", strResponse );
+                        AppLogService.debug( "ElasticData : Response of the partial update : {} characters", ( ) -> StringUtils.length( strResponse ) );
                         nCount++;
                     }
                     IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );

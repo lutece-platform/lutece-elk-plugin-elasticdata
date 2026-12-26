@@ -58,6 +58,8 @@ import jakarta.enterprise.inject.spi.CDI;
  */
 public final class DataSourceService
 {
+    /** Text of the back office : the cause is in the application log */
+    static final String MESSAGE_ERROR = "Indexing error, see the application log\n";
     private static final String PROPERTY_ELASTIC_SERVER_LOGIN = "elasticdata.elastic_server.login";
     private static final String PROPERTY_ELASTIC_SERVER_PWD = "elasticdata.elastic_server.pwd";
     private static final String PROPERTY_ELASTIC_SERVER_URL = "elasticdata.elastic_server.url";
@@ -166,7 +168,7 @@ public final class DataSourceService
         }
         catch( ElasticClientException e )
         {
-            dataSource.getIndexingStatus( ).getSbLogs( ).append( e.getMessage( ) ).append( e );
+            dataSource.getIndexingStatus( ).getSbLogs( ).append( MESSAGE_ERROR );
             AppLogService.error( "Process full indexing: ", e );
         }
         finally
@@ -426,7 +428,7 @@ public final class DataSourceService
                     elastic = getElastic( );
                 }
                 String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
-                AppLogService.debug( "ElasticData : Response of the posted bulk request : {}", strResponse );
+                AppLogService.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
                 listBatch.clear( );
             }
             updateIndexingStatus( dataSource, nCount );
