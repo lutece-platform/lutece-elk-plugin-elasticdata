@@ -282,7 +282,10 @@ public final class DataSourceIncrementalService
 
         while ( iterateDataObjects.hasNext( ) )
         {
-            listBatch.add( iterateDataObjects.next( ) );
+            DataObject dataObject = iterateDataObjects.next( );
+            // the identifier of the resource, before it is completed into the identifier of the document
+            listIdResource.add( dataObject.getId( ) );
+            listBatch.add( dataObject );
             if ( ( listBatch.size( ) == dataSource.getBatchSize( ) ) || !iterateDataObjects.hasNext( ) )
             {
                 DataSourceService.completeDataObjectWithFullData( dataSource, listBatch );
@@ -297,6 +300,7 @@ public final class DataSourceIncrementalService
                         nCount++;
                     }
                     IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
+                    listIdResource.clear( );
                     listBatch.clear( );
                     TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
                 }

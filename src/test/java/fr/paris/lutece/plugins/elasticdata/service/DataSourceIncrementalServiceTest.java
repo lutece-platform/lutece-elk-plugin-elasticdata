@@ -46,6 +46,9 @@ import org.junit.jupiter.api.Test;
 
 import fr.paris.lutece.plugins.elasticdata.business.IndexerAction;
 import fr.paris.lutece.plugins.elasticdata.business.IndexerActionHome;
+import fr.paris.lutece.plugins.elasticdata.business.mock.MockDataSource;
+import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
+import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
 import fr.paris.lutece.test.LuteceTestCase;
 
 /**
@@ -55,6 +58,7 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
 {
     private static final String DATA_SOURCE = "testIncrementalDataSource";
     private static final String RESOURCE = "42";
+    private static final String SERVER_URL = "http://localhost:1";
     private static final int THREADS = 8;
     private static final int ROUNDS = 20;
 
@@ -152,5 +156,64 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
         List<IndexerAction> listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
         assertEquals( 1, listActions.size( ) );
         assertEquals( IndexerAction.TASK_DELETE, listActions.get( 0 ).getIdTask( ) );
+    }
+
+    /**
+     * The actions of the updated documents leave the queue once Elasticsearch has them: otherwise each run of the daemon sends all of them again
+     *
+     * @throws ElasticClientException
+     *             if the update fails
+     */
+    @Test
+    public void testUpdatedResourcesLeaveTheQueue( ) throws ElasticClientException
+    {
+        MockDataSource dataSource = queueModifications( );
+        List<String> listSent = new ArrayList<>( );
+
+        DataSourceIncrementalService.updateObjects( new Elastic( SERVER_URL )
+        {
+            @Override
+            public String partialUpdate( String strIndex, String strId, Object object )
+            {
+                listSent.add( strId );
+                return "{}";
+            }
+        }, dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) );
+
+        assertEquals( dataSource.getIdDataObjects( ).size( ), listSent.size( ) );
+        assertTrue( IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).isEmpty( ) );
+    }
+
+    /**
+     * The actions stay in the queue when Elasticsearch does not answer: the next run does them
+     */
+    @Test
+    public void testFailedUpdatesStayInTheQueue( )
+    {
+        MockDataSource dataSource = queueModifications( );
+
+        assertThrows( ElasticClientException.class, ( ) -> DataSourceIncrementalService.updateObjects( new Elastic( SERVER_URL )
+        {
+            @Override
+            public String partialUpdate( String strIndex, String strId, Object object ) throws ElasticClientException
+            {
+                throw new ElasticClientException( "test", null );
+            }
+        }, dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) ) );
+
+        assertEquals( dataSource.getIdDataObjects( ).size( ), IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ) );
+    }
+
+    private static MockDataSource queueModifications( )
+    {
+        MockDataSource dataSource = new MockDataSource( );
+        dataSource.setId( DATA_SOURCE );
+
+        for ( String strId : dataSource.getIdDataObjects( ) )
+        {
+            DataSourceIncrementalService.addTask( DATA_SOURCE, strId, IndexerAction.TASK_MODIFY );
+        }
+
+        return dataSource;
     }
 }
