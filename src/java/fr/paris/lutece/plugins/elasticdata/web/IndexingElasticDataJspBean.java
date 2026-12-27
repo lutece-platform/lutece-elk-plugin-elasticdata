@@ -38,7 +38,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import fr.paris.lutece.plugins.elasticdata.business.DataSource;
 import fr.paris.lutece.plugins.elasticdata.service.DataSourceService;
-import fr.paris.lutece.portal.service.util.AppLogService;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.portal.util.mvc.admin.MVCAdminJspBean;
 import fr.paris.lutece.portal.util.mvc.admin.annotations.Controller;
 import fr.paris.lutece.portal.util.mvc.commons.annotations.ResponseBody;
@@ -58,6 +59,7 @@ import org.apache.commons.lang3.StringUtils;
 @Controller( controllerJsp = "IndexingElasticData.jsp", controllerPath = "jsp/admin/plugins/elasticdata/", right = "ELASTICDATA_MANAGEMENT", securityTokenEnabled = true )
 public class IndexingElasticDataJspBean extends MVCAdminJspBean
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     private static final long serialVersionUID = 1L;
 
     private static final String VIEW_CHECK_INDEX_STATUS = "checkIndexStatus";
@@ -91,7 +93,7 @@ public class IndexingElasticDataJspBean extends MVCAdminJspBean
         DataSource dataSource = DataSourceService.getDataSource( strDataSourceId );
         if ( dataSource == null )
         {
-            AppLogService.info( "Index status requested for an unknown data source '{}'", strDataSourceId );
+            LOGGER.debug( "Index status requested for an unknown data source" );
             return JSON_EMPTY_STATUS;
         }
         try
@@ -100,7 +102,7 @@ public class IndexingElasticDataJspBean extends MVCAdminJspBean
         }
         catch( JsonProcessingException e )
         {
-            AppLogService.error( "Unable to serialize index status", e );
+            LOGGER.error( "Unable to serialize index status", e );
             return StringUtils.EMPTY;
         }
     }

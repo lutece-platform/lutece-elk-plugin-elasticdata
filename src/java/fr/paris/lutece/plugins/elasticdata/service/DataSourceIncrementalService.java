@@ -41,6 +41,8 @@ import java.util.stream.Collectors;
 import org.json.JSONArray;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import fr.paris.lutece.plugins.elasticdata.business.DataObject;
 import fr.paris.lutece.plugins.elasticdata.business.DataSource;
@@ -50,13 +52,15 @@ import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.IndexSubRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
-import fr.paris.lutece.portal.service.util.AppLogService;
+import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import fr.paris.lutece.util.sql.TransactionManager;
 import jakarta.enterprise.concurrent.ManagedThreadFactory;
 import jakarta.enterprise.inject.spi.CDI;
 
 public final class DataSourceIncrementalService
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
+    private static final RepeatedErrorLog REPEATED_ERRORS = new RepeatedErrorLog( LOGGER );
 	private static ManagedThreadFactory _threadFactory = CDI.current( ).select( ManagedThreadFactory.class ).get( );
     // Striped locks of the queue: the tasks of one resource (the CREATE and UPDATE events of one submission) are queued one after the other on an instance
     private static final int TASK_LOCKS_COUNT = 64;
@@ -80,17 +84,48 @@ public final class DataSourceIncrementalService
             try
             {
                 processIncrementalIndexing( dataSource );
+                indexingDone( dataSource );
             }
             catch( ElasticClientException e )
             {
-
-                AppLogService.error( e.getMessage( ), e );
+                indexingFailed( dataSource, e );
                 builder.append( DataSourceService.MESSAGE_ERROR );
             }
             builder.append( dataSource.getIndexingStatus( ).getSbLogs( ).toString( ) ).append( "\n" );
 
         }
         return builder.toString( );
+    }
+
+    /**
+     * Logs the failure of the incremental indexing of a data source: the daemon meets it again at each run as long as its cause lasts
+     *
+     * @param dataSource
+     *            the data source
+     * @param e
+     *            the failure
+     */
+    private static void indexingFailed( DataSource dataSource, ElasticClientException e )
+    {
+        REPEATED_ERRORS.error( dataSource.getId( ), "The incremental indexing of the data source '" + dataSource.getId( )
+                + "' failed, its actions stay in the queue for the next run", e );
+    }
+
+    /**
+     * Tells that the incremental indexing of a data source succeeded
+     *
+     * @param dataSource
+     *            the data source
+     */
+    private static void indexingDone( DataSource dataSource )
+    {
+        long lCount = REPEATED_ERRORS.end( dataSource.getId( ) );
+
+        if ( lCount > 0 )
+        {
+            LOGGER.info( "The incremental indexing of the data source '{}' works again after {} failed run(s) on this instance, the pending actions are done",
+                    dataSource.getId( ), lCount );
+        }
     }
 
     /**
@@ -108,13 +143,12 @@ public final class DataSourceIncrementalService
                 try
                 {
                     processIncrementalIndexing( dataSource );
-
+                    indexingDone( dataSource );
                 }
                 catch( ElasticClientException e )
                 {
                     dataSource.getIndexingStatus( ).getSbLogs( ).append( DataSourceService.MESSAGE_ERROR );
-                    AppLogService.error( "Process incremental indexing error: ", e );
-
+                    indexingFailed( dataSource, e );
                 }
                 finally
                 {
@@ -235,7 +269,7 @@ public final class DataSourceIncrementalService
                 {
                     TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
                     String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
-                    AppLogService.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
+                    LOGGER.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
 
                     IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
                     listIdResource.clear( );
@@ -246,13 +280,12 @@ public final class DataSourceIncrementalService
                 catch( ElasticClientException e )
                 {
                     TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
-                    AppLogService.error( e.getMessage( ), e );
                     throw new ElasticClientException( "ElasticData createByBulk error", e );
                 }
             }
             DataSourceService.updateIndexingStatus( dataSource, nCount );
         }
-        AppLogService.debug( "ElasticData indexing : completed for {} documents of DataSource: {}", nCount, dataSource.getName( ) );
+        LOGGER.debug( "ElasticData indexing : completed for {} documents of DataSource: {}", nCount, dataSource.getName( ) );
 
         return nCount;
     }
@@ -296,7 +329,7 @@ public final class DataSourceIncrementalService
                     for ( DataObject batchObject : listBatch )
                     {
                         String strResponse = elastic.partialUpdate( dataSource.getTargetIndexName( ), batchObject.getId( ), batchObject );
-                        AppLogService.debug( "ElasticData : Response of the partial update : {} characters", ( ) -> StringUtils.length( strResponse ) );
+                        LOGGER.debug( "ElasticData : Response of the partial update : {} characters", ( ) -> StringUtils.length( strResponse ) );
                         nCount++;
                     }
                     IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
@@ -307,13 +340,12 @@ public final class DataSourceIncrementalService
                 catch( ElasticClientException e )
                 {
                     TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
-                    AppLogService.error( e.getMessage( ), e );
                     throw new ElasticClientException( "ElasticData partialUpdate error", e );
                 }
             }
             DataSourceService.updateIndexingStatus( dataSource, nCount );
         }
-        AppLogService.info( "ElasticData partial update indexing : completed for {} documents of DataSource '{}'", nCount, dataSource.getName( ) );
+        LOGGER.debug( "ElasticData partial update indexing : completed for {} documents of DataSource '{}'", nCount, dataSource.getName( ) );
         return nCount;
     }
 
@@ -345,8 +377,7 @@ public final class DataSourceIncrementalService
         catch( ElasticClientException e )
         {
             TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
-            AppLogService.error( e.getMessage( ), e );
-            throw new ElasticClientException( "ElasticData createByBulk error", e );
+            throw new ElasticClientException( "ElasticData deleteByQuery error", e );
         }
     }
 

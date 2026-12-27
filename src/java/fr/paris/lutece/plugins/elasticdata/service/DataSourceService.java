@@ -40,6 +40,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.plugins.elasticdata.business.DataObject;
 import fr.paris.lutece.plugins.elasticdata.business.DataSource;
 import fr.paris.lutece.plugins.elasticdata.business.IDataSourceExternalAttributesProvider;
@@ -48,7 +50,6 @@ import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.IndexSubRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
-import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import jakarta.enterprise.concurrent.ManagedThreadFactory;
 import jakarta.enterprise.inject.spi.CDI;
@@ -58,6 +59,7 @@ import jakarta.enterprise.inject.spi.CDI;
  */
 public final class DataSourceService
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     /** Text of the back office : the cause is in the application log */
     static final String MESSAGE_ERROR = "Indexing error, see the application log\n";
     private static final String PROPERTY_ELASTIC_SERVER_LOGIN = "elasticdata.elastic_server.login";
@@ -169,7 +171,7 @@ public final class DataSourceService
         catch( ElasticClientException e )
         {
             dataSource.getIndexingStatus( ).getSbLogs( ).append( MESSAGE_ERROR );
-            AppLogService.error( "Process full indexing: ", e );
+            LOGGER.error( "The full indexing of the data source '{}' failed", dataSource.getId( ), e );
         }
         finally
         {
@@ -428,12 +430,12 @@ public final class DataSourceService
                     elastic = getElastic( );
                 }
                 String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
-                AppLogService.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
+                LOGGER.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
                 listBatch.clear( );
             }
             updateIndexingStatus( dataSource, nCount );
         }
-        AppLogService.debug( "ElasticData indexing : completed for {} documents of DataSource: {}", nCount,  dataSource.getName( ) );
+        LOGGER.debug( "ElasticData indexing : completed for {} documents of DataSource: {}", nCount,  dataSource.getName( ) );
 
         return nCount;
     }
