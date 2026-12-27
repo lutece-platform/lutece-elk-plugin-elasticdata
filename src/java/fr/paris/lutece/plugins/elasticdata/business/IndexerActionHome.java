@@ -122,6 +122,22 @@ public final class IndexerActionHome
     }
 
     /**
+     * Remove the actions of a task for resource identifiers. An action that became another task meanwhile (a deletion queued during the update of the
+     * resource) stays in the queue.
+     *
+     * @param listIdResource
+     *            The list of resource identifiers
+     * @param strIdDataSource
+     *            The id of the data source
+     * @param nIdTask
+     *            The id of the task that was done
+     */
+    public static void removeByIdResourceList( List<String> listIdResource, String strIdDataSource, int nIdTask )
+    {
+        _dao.deleteByIdResourceList( listIdResource, strIdDataSource, nIdTask, _plugin );
+    }
+
+    /**
      * Returns an instance of a indexerAction whose identifier is specified in parameter
      * 
      * @param nKey

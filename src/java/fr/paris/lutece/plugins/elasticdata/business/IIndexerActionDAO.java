@@ -98,6 +98,21 @@ public interface IIndexerActionDAO
      */
     void deleteByIdResourceList( List<String> listIdResource, String strIdDataSource, Plugin plugin );
 
+    /**
+     * Remove the actions of a task for resource identifiers. An action that became another task meanwhile (a deletion queued during the update of the
+     * resource) stays in the queue.
+     *
+     * @param listIdResource
+     *            The list of resource identifiers
+     * @param strIdDataSource
+     *            The id of the data source
+     * @param nIdTask
+     *            The id of the task that was done
+     * @param plugin
+     *            the Plugin
+     */
+    void deleteByIdResourceList( List<String> listIdResource, String strIdDataSource, int nIdTask, Plugin plugin );
+
     ///////////////////////////////////////////////////////////////////////////
     // Finders
 

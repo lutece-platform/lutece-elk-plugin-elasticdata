@@ -41,6 +41,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import fr.paris.lutece.util.httpaccess.InvalidResponseStatus;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -185,6 +187,34 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
     }
 
     /**
+     * A resource deleted while its update is sent: the deletion stays in the queue, otherwise its document would stay in Elasticsearch
+     *
+     * @throws ElasticClientException
+     *             if the update fails
+     */
+    @Test
+    public void testDeletionQueuedDuringTheUpdateStaysInTheQueue( ) throws ElasticClientException
+    {
+        MockDataSource dataSource = queueModifications( );
+        String strDeleted = dataSource.getIdDataObjects( ).get( 0 );
+
+        DataSourceIncrementalService.updateObjects( new Elastic( SERVER_URL )
+        {
+            @Override
+            public String partialUpdate( String strIndex, String strId, Object object )
+            {
+                DataSourceIncrementalService.addTask( DATA_SOURCE, strDeleted, IndexerAction.TASK_DELETE );
+                return "{}";
+            }
+        }, dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) );
+
+        List<IndexerAction> listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
+        assertEquals( 1, listActions.size( ) );
+        assertEquals( strDeleted, listActions.get( 0 ).getIdResource( ) );
+        assertEquals( IndexerAction.TASK_DELETE, listActions.get( 0 ).getIdTask( ) );
+    }
+
+    /**
      * The actions stay in the queue when Elasticsearch does not answer: the next run does them
      */
     @Test
@@ -202,6 +232,62 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
         }, dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) ) );
 
         assertEquals( dataSource.getIdDataObjects( ).size( ), IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ) );
+    }
+
+    /**
+     * A document missing in the index is indexed whole, the other updates and the queue go on
+     *
+     * @throws ElasticClientException
+     *             if the update fails
+     */
+    @Test
+    public void testMissingDocumentIsIndexed( ) throws ElasticClientException
+    {
+        MockDataSource dataSource = queueModifications( );
+        List<String> listCreated = new ArrayList<>( );
+
+        DataSourceIncrementalService.updateObjects( refusingElastic( "{\"error\":{\"type\":\"document_missing_exception\"},\"status\":404}", listCreated ),
+                dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) );
+
+        assertEquals( dataSource.getIdDataObjects( ).size( ), listCreated.size( ) );
+        assertTrue( IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).isEmpty( ) );
+    }
+
+    /**
+     * A missing index is a failure: writing in it would create it without its mappings
+     */
+    @Test
+    public void testMissingIndexIsAFailure( )
+    {
+        MockDataSource dataSource = queueModifications( );
+        List<String> listCreated = new ArrayList<>( );
+
+        assertThrows( ElasticClientException.class,
+                ( ) -> DataSourceIncrementalService.updateObjects(
+                        refusingElastic( "{\"error\":{\"type\":\"index_not_found_exception\"},\"status\":404}", listCreated ), dataSource,
+                        dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) ) );
+
+        assertTrue( listCreated.isEmpty( ) );
+        assertEquals( dataSource.getIdDataObjects( ).size( ), IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ) );
+    }
+
+    private static Elastic refusingElastic( String strBody, List<String> listCreated )
+    {
+        return new Elastic( SERVER_URL )
+        {
+            @Override
+            public String partialUpdate( String strIndex, String strId, Object object ) throws ElasticClientException
+            {
+                throw new ElasticClientException( "test", new InvalidResponseStatus( "test", 404, strBody, null ) );
+            }
+
+            @Override
+            public String create( String strIndex, String strId, Object object )
+            {
+                listCreated.add( strId );
+                return "{}";
+            }
+        };
     }
 
     private static MockDataSource queueModifications( )

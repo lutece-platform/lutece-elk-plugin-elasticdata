@@ -68,6 +68,7 @@ public final class IndexerActionDAO implements IIndexerActionDAO
     private static final String SQL_QUERY_SELECTALL_BY_DATASOURCE = "SELECT id_action, id_resource, id_task, id_datasource FROM elasticdata_indexer_action WHERE id_datasource = ?";
     private static final String SQL_QUERY_SELECTALL_BY_IDS = "SELECT id_action, id_resource, id_task, id_datasource FROM elasticdata_indexer_action WHERE id_action IN (  ";
     private static final String SQL_QUERY_DELETE_BY_LIST = "DELETE FROM elasticdata_indexer_action WHERE id_datasource = ? AND id_resource IN (?";
+    private static final String SQL_QUERY_DELETE_BY_TASK_AND_LIST = "DELETE FROM elasticdata_indexer_action WHERE id_datasource = ? AND id_task = ? AND id_resource IN (?";
     private static final String SQL_CLOSE_PARENTHESIS = " ) ";
     private static final String SQL_ADITIONAL_PARAMETER = ",?";
 
@@ -238,6 +239,34 @@ public final class IndexerActionDAO implements IIndexerActionDAO
 
                 daoUtil.executeUpdate( );
             }
+        }
+    }
+
+    /**
+     * {@inheritDoc }
+     */
+    @Override
+    public void deleteByIdResourceList( List<String> listIdResource, String strIdDataSource, int nIdTask, Plugin plugin )
+    {
+        if ( listIdResource.isEmpty( ) )
+        {
+            return;
+        }
+
+        String strSQL = SQL_QUERY_DELETE_BY_TASK_AND_LIST + SQL_ADITIONAL_PARAMETER.repeat( listIdResource.size( ) - 1 ) + SQL_CLOSE_PARENTHESIS;
+
+        try ( DAOUtil daoUtil = new DAOUtil( strSQL, plugin ) )
+        {
+            int nIndex = 1;
+            daoUtil.setString( nIndex++, strIdDataSource );
+            daoUtil.setInt( nIndex++, nIdTask );
+
+            for ( String strIdResource : listIdResource )
+            {
+                daoUtil.setString( nIndex++, strIdResource );
+            }
+
+            daoUtil.executeUpdate( );
         }
     }
 

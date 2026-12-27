@@ -36,11 +36,15 @@ package fr.paris.lutece.plugins.elasticdata.service;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.json.JSONArray;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -52,6 +56,7 @@ import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.IndexSubRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
+import fr.paris.lutece.util.httpaccess.InvalidResponseStatus;
 import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import fr.paris.lutece.util.sql.TransactionManager;
 import jakarta.enterprise.concurrent.ManagedThreadFactory;
@@ -61,6 +66,11 @@ public final class DataSourceIncrementalService
 {
     private static final Logger LOGGER = LogManager.getLogger( );
     private static final RepeatedErrorLog REPEATED_ERRORS = new RepeatedErrorLog( LOGGER );
+    private static final String KEY_SEPARATOR = " : ";
+    private static final String ERROR_DOCUMENT_MISSING = "document_missing_exception";
+
+    /** The keys of the current failures of each data source */
+    private static final Map<String, Set<String>> CURRENT_KEYS = new ConcurrentHashMap<>( );
 	private static ManagedThreadFactory _threadFactory = CDI.current( ).select( ManagedThreadFactory.class ).get( );
     // Striped locks of the queue: the tasks of one resource (the CREATE and UPDATE events of one submission) are queued one after the other on an instance
     private static final int TASK_LOCKS_COUNT = 64;
@@ -105,10 +115,14 @@ public final class DataSourceIncrementalService
      * @param e
      *            the failure
      */
-    private static void indexingFailed( DataSource dataSource, ElasticClientException e )
+    static void indexingFailed( DataSource dataSource, ElasticClientException e )
     {
-        REPEATED_ERRORS.error( dataSource.getId( ), "The incremental indexing of the data source '" + dataSource.getId( )
-                + "' failed, its actions stay in the queue for the next run", e );
+        String strReason = DataSourceService.getReason( e );
+        String strKey = dataSource.getId( ) + KEY_SEPARATOR + strReason;
+        CURRENT_KEYS.computeIfAbsent( dataSource.getId( ), key -> ConcurrentHashMap.newKeySet( ) ).add( strKey );
+        LOGGER.debug( "Failed incremental indexing of the data source '{}'", dataSource.getId( ), e );
+        REPEATED_ERRORS.errorWithoutException( strKey, "The incremental indexing of the data source '" + dataSource.getId( ) + "' failed (" + strReason
+                + "), its actions stay in the queue for the next run", e );
     }
 
     /**
@@ -117,12 +131,13 @@ public final class DataSourceIncrementalService
      * @param dataSource
      *            the data source
      */
-    private static void indexingDone( DataSource dataSource )
+    static void indexingDone( DataSource dataSource )
     {
-        long lCount = REPEATED_ERRORS.end( dataSource.getId( ) );
+        Set<String> setKeys = CURRENT_KEYS.remove( dataSource.getId( ) );
 
-        if ( lCount > 0 )
+        if ( setKeys != null )
         {
+            long lCount = setKeys.stream( ).mapToLong( REPEATED_ERRORS::end ).sum( );
             LOGGER.info( "The incremental indexing of the data source '{}' works again after {} failed run(s) on this instance, the pending actions are done",
                     dataSource.getId( ), lCount );
         }
@@ -178,10 +193,23 @@ public final class DataSourceIncrementalService
                 IndexerAction.TASK_CREATE, IndexerAction.TASK_MODIFY, IndexerAction.TASK_DELETE
         };
         long timeBegin = System.currentTimeMillis( );
+        ElasticClientException failure = null;
         for ( int nTask : taskList )
         {
-            nCount += processIncrementalIndexing( dataSource, IndexerActionHome.getIdResourceIndexerActionsList( dataSource.getId( ), nTask ), nTask );
-
+            try
+            {
+                nCount += processIncrementalIndexing( dataSource, IndexerActionHome.getIdResourceIndexerActionsList( dataSource.getId( ), nTask ), nTask );
+            }
+            catch( ElasticClientException e )
+            {
+                // the next tasks are done all the same: a refused update must not keep the documents of the deleted resources
+                LOGGER.debug( "Failed task {} of the data source '{}'", nTask, dataSource.getId( ), e );
+                failure = failure == null ? e : failure;
+            }
+        }
+        if ( failure != null )
+        {
+            throw failure;
         }
         dataSource.getIndexingStatus( ).getSbLogs( ).append( "Number of documents processed by the incremental service from the Data Source '" )
                 .append( dataSource.getName( ) ).append( "' : " ).append( nCount );
@@ -271,7 +299,7 @@ public final class DataSourceIncrementalService
                     String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
                     LOGGER.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
 
-                    IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
+                    IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ), IndexerAction.TASK_CREATE );
                     listIdResource.clear( );
                     listBatch.clear( );
 
@@ -328,11 +356,11 @@ public final class DataSourceIncrementalService
                     TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
                     for ( DataObject batchObject : listBatch )
                     {
-                        String strResponse = elastic.partialUpdate( dataSource.getTargetIndexName( ), batchObject.getId( ), batchObject );
+                        String strResponse = updateDocument( elastic, dataSource.getTargetIndexName( ), batchObject );
                         LOGGER.debug( "ElasticData : Response of the partial update : {} characters", ( ) -> StringUtils.length( strResponse ) );
                         nCount++;
                     }
-                    IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
+                    IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ), IndexerAction.TASK_MODIFY );
                     listIdResource.clear( );
                     listBatch.clear( );
                     TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
@@ -347,6 +375,40 @@ public final class DataSourceIncrementalService
         }
         LOGGER.debug( "ElasticData partial update indexing : completed for {} documents of DataSource '{}'", nCount, dataSource.getName( ) );
         return nCount;
+    }
+
+    /**
+     * Update a document. When Elasticsearch does not have it, the whole object, already loaded, is indexed: otherwise the update would fail at each run.
+     *
+     * @param elastic
+     *            The Elastic Server
+     * @param strIndex
+     *            The index
+     * @param dataObject
+     *            The object, with its full data
+     * @return the response of Elasticsearch
+     * @throws ElasticClientException
+     *             If the update fails for another reason
+     */
+    private static String updateDocument( Elastic elastic, String strIndex, DataObject dataObject ) throws ElasticClientException
+    {
+        try
+        {
+            return elastic.partialUpdate( strIndex, dataObject.getId( ), dataObject );
+        }
+        catch( ElasticClientException e )
+        {
+            // a status 404 may also come from a missing index, which must not be created without its mappings
+            InvalidResponseStatus refusal = ExceptionUtils.throwableOfType( e, InvalidResponseStatus.class );
+
+            if ( refusal == null || !StringUtils.contains( refusal.getResponseBody( ), ERROR_DOCUMENT_MISSING ) )
+            {
+                throw e;
+            }
+
+            LOGGER.debug( "The document {} is missing in the index {}, it is indexed", dataObject.getId( ), strIndex );
+            return elastic.create( strIndex, dataObject.getId( ), dataObject );
+        }
     }
 
     /**
@@ -368,7 +430,7 @@ public final class DataSourceIncrementalService
             List<String> idDocumentList = listIdResource.stream( ).map( idDataObject -> DataSourceService.getIdDocument( dataSource.getId( ), idDataObject ) )
                     .collect( Collectors.toList( ) );
             elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( idDocumentList ) + "}}}" );
-            IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ) );
+            IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ), IndexerAction.TASK_DELETE );
             TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
             int nSize = idDocumentList.size( );
             DataSourceService.updateIndexingStatus( dataSource, nSize );

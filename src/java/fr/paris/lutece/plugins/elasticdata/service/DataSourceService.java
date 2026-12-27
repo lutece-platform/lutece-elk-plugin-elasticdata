@@ -40,6 +40,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import fr.paris.lutece.plugins.elasticdata.business.DataObject;
@@ -50,6 +51,8 @@ import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.IndexSubRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
+import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
+import fr.paris.lutece.util.httpaccess.InvalidResponseStatus;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import jakarta.enterprise.concurrent.ManagedThreadFactory;
 import jakarta.enterprise.inject.spi.CDI;
@@ -137,6 +140,19 @@ public final class DataSourceService
     }
 
     /**
+     * Get the reason of a failure for the logs: the status that Elasticsearch answered, or the classes of the exceptions. Their messages hold the URL.
+     *
+     * @param e
+     *            the failure
+     * @return the reason
+     */
+    static String getReason( ElasticClientException e )
+    {
+        InvalidResponseStatus refusal = ExceptionUtils.throwableOfType( e, InvalidResponseStatus.class );
+        return refusal != null ? "status " + refusal.getResponseStatus( ) : RepeatedErrorLog.describe( e );
+    }
+
+    /**
      * Insert data from a DataSource into Elastic Search
      *
      * @param dataSource
@@ -171,7 +187,8 @@ public final class DataSourceService
         catch( ElasticClientException e )
         {
             dataSource.getIndexingStatus( ).getSbLogs( ).append( MESSAGE_ERROR );
-            LOGGER.error( "The full indexing of the data source '{}' failed", dataSource.getId( ), e );
+            LOGGER.error( "The full indexing of the data source '{}' failed ({})", dataSource.getId( ), getReason( e ) );
+            LOGGER.debug( "Failed full indexing of the data source '{}'", dataSource.getId( ), e );
         }
         finally
         {
