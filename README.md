@@ -55,6 +55,8 @@ A full indexing with a reset deletes the index and creates it again. When severa
 * `elasticdata.shared_index=true` (false by default). The reset then deletes only the documents of the site. A site that does not set it deletes the documents of the other sites.
 * its own value of `lutece.name`. The identifiers of the documents start with it, and its default value is the same on every site.
 
+Before the first full indexing with these two properties, or after any change of `lutece.name`, delete the shared indexes once, then run a full indexing on every site. The documents written under the previous name are not found by the reset nor by the deletions.
+
 In a shared index, the type of an existing field cannot be changed: the new fields of the mappings are added, and a WARN is written when Elasticsearch refuses the mappings. To change a type, delete the index and run a full indexing on every site.
 
 
