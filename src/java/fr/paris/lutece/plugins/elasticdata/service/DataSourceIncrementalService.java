@@ -128,7 +128,7 @@ public final class DataSourceIncrementalService
         if ( e instanceof RuntimeException )
         {
             // not an answer of Elasticsearch: the stack is needed
-            REPEATED_ERRORS.error( strKey, strMessage, RepeatedErrorLog.withoutMessages( e ) );
+            REPEATED_ERRORS.errorWithoutMessages( strKey, strMessage, e );
         }
         else
         {
