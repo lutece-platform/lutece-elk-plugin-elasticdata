@@ -57,6 +57,8 @@ A full indexing with a reset deletes the index and creates it again. When severa
 
 Before the first full indexing with these two properties, or after any change of `lutece.name`, delete the shared indexes once, then run a full indexing on every site. The documents written under the previous name are not found by the reset nor by the deletions.
 
+The reset of a shared index needs Elasticsearch 7.12 or later. It reads the identifiers of all the documents of the index, those of the other sites too: its duration grows with the size of the whole index.
+
 In a shared index, the type of an existing field cannot be changed: the new fields of the mappings are added, and a WARN is written when Elasticsearch refuses the mappings. To change a type, delete the index and run a full indexing on every site.
 
 
