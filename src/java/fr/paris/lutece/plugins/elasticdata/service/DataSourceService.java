@@ -51,6 +51,7 @@ import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.IndexSubRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
+import fr.paris.lutece.portal.service.event.AsyncEvents;
 import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import fr.paris.lutece.util.httpaccess.InvalidResponseStatus;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
@@ -182,7 +183,7 @@ public final class DataSourceService
                     .append( "' : " ).append( nbDocsInsert );
             dataSource.getIndexingStatus( ).getSbLogs( ).append( " (duration : " ).append( timeEnd - timeBegin ).append( "ms)\n" );
 
-            CDI.current( ).getBeanManager( ).getEvent( ).fireAsync( new DataSourceIndexedEvent( dataSource.getId( ) ) );
+            AsyncEvents.fire( CDI.current( ).getBeanManager( ).getEvent( ), new DataSourceIndexedEvent( dataSource.getId( ) ) );
         }
         catch( ElasticClientException e )
         {
