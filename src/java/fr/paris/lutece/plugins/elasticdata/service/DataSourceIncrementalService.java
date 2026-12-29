@@ -36,6 +36,7 @@ package fr.paris.lutece.plugins.elasticdata.service;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -67,6 +68,9 @@ import jakarta.enterprise.inject.spi.CDI;
 public final class DataSourceIncrementalService
 {
     private static final Logger LOGGER = LogManager.getLogger( );
+    /** Elasticsearch refuses a query of more than 65536 terms by default */
+    private static final int MAX_DELETE_TERMS = 10000;
+    private static final String KEY_LEFT_OUT = "leftOut:";
     private static final RepeatedErrorLog REPEATED_ERRORS = new RepeatedErrorLog( LOGGER );
     private static final String KEY_SEPARATOR = " : ";
     private static final String ERROR_DOCUMENT_MISSING = "document_missing_exception";
@@ -245,8 +249,26 @@ public final class DataSourceIncrementalService
 
     public static int processIncrementalIndexing( DataSource dataSource, List<String> listIdResource, int nIdTask ) throws ElasticClientException
     {
+        return processIncrementalIndexing( DataSourceService.getElastic( ), dataSource, listIdResource, nIdTask );
+    }
 
-        Elastic elastic = DataSourceService.getElastic( );
+    /**
+     * Process incremental indexing of a data source according to the task
+     * 
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            the datasource
+     * @param listIdResource
+     *            the list of resource id
+     * @param nIdTask
+     *            the task id
+     * @throws ElasticClientException
+     *             If an error occurs accessing to ElasticSearch
+     * @return the total count of documents processed
+     */
+    static int processIncrementalIndexing( Elastic elastic, DataSource dataSource, List<String> listIdResource, int nIdTask ) throws ElasticClientException
+    {
         int nCount = 0;
 
         if ( elastic != null && listIdResource != null && !listIdResource.isEmpty( ) )
@@ -254,16 +276,76 @@ public final class DataSourceIncrementalService
             switch( nIdTask )
             {
                 case IndexerAction.TASK_CREATE:
-                    nCount += insertObjects( elastic, dataSource, dataSource.getDataObjectsIterator( listIdResource ) );
-                    break;
                 case IndexerAction.TASK_MODIFY:
-                    nCount += updateObjects( elastic, dataSource, dataSource.getDataObjectsIterator( listIdResource ) );
+                    nCount += indexResources( elastic, dataSource, listIdResource, nIdTask );
                     break;
                 case IndexerAction.TASK_DELETE:
                     nCount += deleteByQuery( dataSource, listIdResource );
                     break;
                 default:// do nothing
             }
+        }
+        return nCount;
+    }
+
+    /**
+     * Index the resources of the queue. The data source leaves out a resource that no longer exists or that is no longer to be indexed (a status that is not
+     * selected for example): if it accepts it, the document is removed from the index, otherwise it would keep its previous state and its action would never
+     * leave the queue. This is only done when all the resources were read and sent without a failure.
+     * 
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     * @param listIdResource
+     *            The resources of the queue
+     * @param nIdTask
+     *            The task, creation or modification
+     * @throws ElasticClientException
+     *             If a problem occurs connecting the server
+     * @return the number of documents posted or removed
+     */
+    private static int indexResources( Elastic elastic, DataSource dataSource, List<String> listIdResource, int nIdTask ) throws ElasticClientException
+    {
+        Map<String, Integer> mapActions = getActionsBeforeReading( dataSource, nIdTask );
+        Set<String> setLeftOut = new LinkedHashSet<>( listIdResource );
+        Iterator<DataObject> iterateDataObjects = dataSource.getDataObjectsIterator( listIdResource );
+        Iterator<DataObject> iterateAndNote = new Iterator<>( )
+        {
+            @Override
+            public boolean hasNext( )
+            {
+                return iterateDataObjects.hasNext( );
+            }
+
+            @Override
+            public DataObject next( )
+            {
+                DataObject dataObject = iterateDataObjects.next( );
+                setLeftOut.remove( dataObject.getId( ) );
+                return dataObject;
+            }
+        };
+
+        int nCount = nIdTask == IndexerAction.TASK_CREATE ? insertObjects( elastic, dataSource, iterateAndNote )
+                : updateObjects( elastic, dataSource, iterateAndNote );
+
+        String strKey = KEY_LEFT_OUT + dataSource.getId( ) + nIdTask;
+        if ( setLeftOut.isEmpty( ) || dataSource.removesResourcesLeftOut( ) )
+        {
+            REPEATED_ERRORS.end( strKey );
+        }
+        else
+        {
+            REPEATED_ERRORS.warnWithoutException( strKey, setLeftOut.size( ) + " resources of the data source '" + dataSource.getId( )
+                    + "' gave no object with their identifier: they stay in the queue and are read again at each run" );
+        }
+        if ( !setLeftOut.isEmpty( ) && dataSource.removesResourcesLeftOut( ) )
+        {
+            int nRemoved = deleteDocuments( elastic, dataSource, new ArrayList<>( setLeftOut ), mapActions );
+            dataSource.getIndexingStatus( ).getSbLogs( ).append( "Number of resources of the Data Source '" ).append( dataSource.getName( ) )
+                    .append( "' removed from the index because they are no longer to be indexed : " ).append( nRemoved ).append( "\n" );
+            nCount += nRemoved;
         }
         return nCount;
     }
@@ -448,25 +530,49 @@ public final class DataSourceIncrementalService
      */
     public static int deleteByQuery( DataSource dataSource, List<String> listIdResource ) throws ElasticClientException
     {
-        Map<String, Integer> mapActions = getActionsBeforeReading( dataSource, IndexerAction.TASK_DELETE );
-        try
+        return deleteDocuments( DataSourceService.getElastic( ), dataSource, listIdResource, getActionsBeforeReading( dataSource, IndexerAction.TASK_DELETE ) );
+    }
+
+    /**
+     * Delete the documents of resources, then their actions. It is done by groups, each one with its own transaction: Elasticsearch limits the number of terms
+     * of a query, and the groups done stay done when the next one fails.
+     * 
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     * @param listIdResource
+     *            The list of resource identifiers
+     * @param mapActions
+     *            The actions read before the data
+     * @throws ElasticClientException
+     *             If an error occurs accessing to ElasticSearch
+     * @return the number of resources
+     */
+    private static int deleteDocuments( Elastic elastic, DataSource dataSource, List<String> listIdResource, Map<String, Integer> mapActions )
+            throws ElasticClientException
+    {
+        int nGroupSize = Math.max( 1, Math.min( dataSource.getBatchSize( ), MAX_DELETE_TERMS ) );
+        for ( int nFirst = 0; nFirst < listIdResource.size( ); nFirst += nGroupSize )
         {
-            TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
-            Elastic elastic = DataSourceService.getElastic( );
-            List<String> idDocumentList = listIdResource.stream( ).map( idDataObject -> DataSourceService.getIdDocument( dataSource.getId( ), idDataObject ) )
-                    .collect( Collectors.toList( ) );
-            elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( idDocumentList ) + "}}}" );
-            removeActions( mapActions, listIdResource );
-            TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
-            int nSize = idDocumentList.size( );
-            DataSourceService.updateIndexingStatus( dataSource, nSize );
-            return nSize;
+            List<String> listGroup = listIdResource.subList( nFirst, Math.min( nFirst + nGroupSize, listIdResource.size( ) ) );
+            try
+            {
+                TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
+                List<String> idDocumentList = listGroup.stream( ).map( idDataObject -> DataSourceService.getIdDocument( dataSource.getId( ), idDataObject ) )
+                        .collect( Collectors.toList( ) );
+                elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( idDocumentList ) + "}}}" );
+                removeActions( mapActions, listGroup );
+                TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
+            }
+            catch( ElasticClientException e )
+            {
+                TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
+                throw new ElasticClientException( "ElasticData deleteByQuery error", e );
+            }
+            DataSourceService.updateIndexingStatus( dataSource, nFirst + listGroup.size( ) );
         }
-        catch( ElasticClientException e )
-        {
-            TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
-            throw new ElasticClientException( "ElasticData deleteByQuery error", e );
-        }
+        return listIdResource.size( );
     }
 
     /**

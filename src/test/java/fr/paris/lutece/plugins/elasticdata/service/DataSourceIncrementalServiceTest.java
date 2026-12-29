@@ -35,6 +35,7 @@ package fr.paris.lutece.plugins.elasticdata.service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -46,8 +47,10 @@ import fr.paris.lutece.util.httpaccess.InvalidResponseStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import fr.paris.lutece.plugins.elasticdata.business.DataObject;
 import fr.paris.lutece.plugins.elasticdata.business.IndexerAction;
 import fr.paris.lutece.plugins.elasticdata.business.IndexerActionHome;
+import fr.paris.lutece.plugins.elasticdata.business.mock.MockDataObject;
 import fr.paris.lutece.plugins.elasticdata.business.mock.MockDataSource;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
@@ -334,6 +337,210 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
         assertEquals( 1, listActions.size( ) );
         assertEquals( strRefused, listActions.get( 0 ).getIdResource( ) );
         assertEquals( dataSource.getIdDataObjects( ).size( ) - 1, nCount );
+    }
+
+    /**
+     * A resource left out by the data source (removed, or with a status that is not selected) loses its document and its action. The batches that follow a
+     * batch without any object are read.
+     *
+     * @throws ElasticClientException
+     *             if the indexing fails
+     */
+    @Test
+    public void testResourceLeftOutIsRemovedFromTheIndex( ) throws ElasticClientException
+    {
+        for ( int nTask : new int [ ] { IndexerAction.TASK_CREATE, IndexerAction.TASK_MODIFY } )
+        {
+            RecordingElastic elastic = new RecordingElastic( );
+            List<String> listIds = queue( nTask, "1", "2", "3" );
+
+            DataSourceIncrementalService.processIncrementalIndexing( elastic, new FilteringDataSource( Set.of( "1", "3" ) ), listIds, nTask );
+
+            assertEquals( 1, elastic._listSent.size( ), "the batch after an empty batch is sent" );
+            assertEquals( 2, elastic._listDeleted.size( ), "one query for each batch" );
+            assertTrue( elastic._listDeleted.get( 0 ).contains( DataSourceService.getIdDocument( DATA_SOURCE, "1" ) ) );
+            assertTrue( elastic._listDeleted.get( 1 ).contains( DataSourceService.getIdDocument( DATA_SOURCE, "3" ) ) );
+            assertTrue( IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).isEmpty( ) );
+        }
+    }
+
+    /**
+     * Nothing is removed from the index when all the resources give an object
+     *
+     * @throws ElasticClientException
+     *             if the indexing fails
+     */
+    @Test
+    public void testNothingIsRemovedWhenAllIsIndexed( ) throws ElasticClientException
+    {
+        RecordingElastic elastic = new RecordingElastic( );
+
+        DataSourceIncrementalService.processIncrementalIndexing( elastic, new FilteringDataSource( Set.of( ) ),
+                queue( IndexerAction.TASK_CREATE, "1", "2" ), IndexerAction.TASK_CREATE );
+
+        assertEquals( 2, elastic._listSent.size( ) );
+        assertTrue( elastic._listDeleted.isEmpty( ) );
+        assertTrue( IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).isEmpty( ) );
+    }
+
+    /**
+     * A data source whose objects have other identifiers than the resources (the history of a resource for example) does not accept the removal: no document
+     * is removed, the actions stay in the queue
+     *
+     * @throws ElasticClientException
+     *             if the indexing fails
+     */
+    @Test
+    public void testNothingIsRemovedWithoutTheAgreementOfTheDataSource( ) throws ElasticClientException
+    {
+        RecordingElastic elastic = new RecordingElastic( );
+        FilteringDataSource dataSource = new FilteringDataSource( Set.of( ) )
+        {
+            @Override
+            public List<DataObject> getDataObjects( List<String> listIdDataObjects )
+            {
+                return List.of( new MockDataObject( "history_" + listIdDataObjects.get( 0 ) ) );
+            }
+
+            @Override
+            public boolean removesResourcesLeftOut( )
+            {
+                return false;
+            }
+        };
+
+        DataSourceIncrementalService.processIncrementalIndexing( elastic, dataSource, queue( IndexerAction.TASK_CREATE, "1", "2" ), IndexerAction.TASK_CREATE );
+
+        assertEquals( 2, elastic._listSent.size( ) );
+        assertTrue( elastic._listDeleted.isEmpty( ) );
+        assertEquals( 2, IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ) );
+    }
+
+    /**
+     * When the data source cannot read a batch, no document is removed: the resources left out and those that are not read keep their actions
+     */
+    @Test
+    public void testFailedReadingRemovesNothing( )
+    {
+        RecordingElastic elastic = new RecordingElastic( );
+        List<String> listIds = queue( IndexerAction.TASK_CREATE, "1", "2" );
+        FilteringDataSource dataSource = new FilteringDataSource( Set.of( "1" ) )
+        {
+            @Override
+            public List<DataObject> getDataObjects( List<String> listIdDataObjects )
+            {
+                if ( listIdDataObjects.contains( "2" ) )
+                {
+                    throw new IllegalStateException( "test" );
+                }
+                return super.getDataObjects( listIdDataObjects );
+            }
+        };
+
+        assertThrows( IllegalStateException.class,
+                ( ) -> DataSourceIncrementalService.processIncrementalIndexing( elastic, dataSource, listIds, IndexerAction.TASK_CREATE ) );
+
+        assertTrue( elastic._listDeleted.isEmpty( ) );
+        assertEquals( 2, IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ) );
+    }
+
+    /**
+     * A resource changed while the first batch is read: the queue was read before, the new action stays in it
+     *
+     * @throws ElasticClientException
+     *             if the indexing fails
+     */
+    @Test
+    public void testChangeQueuedDuringTheReadingStaysInTheQueue( ) throws ElasticClientException
+    {
+        for ( Set<String> setLeftOut : List.of( Set.<String> of( ), Set.of( "1" ) ) )
+        {
+            List<String> listIds = queue( IndexerAction.TASK_MODIFY, "1" );
+            FilteringDataSource dataSource = new FilteringDataSource( setLeftOut )
+            {
+                @Override
+                public List<DataObject> getDataObjects( List<String> listIdDataObjects )
+                {
+                    List<DataObject> listRead = super.getDataObjects( listIdDataObjects );
+                    DataSourceIncrementalService.addTask( DATA_SOURCE, "1", IndexerAction.TASK_MODIFY );
+                    return listRead;
+                }
+            };
+
+            DataSourceIncrementalService.processIncrementalIndexing( new RecordingElastic( ), dataSource, listIds, IndexerAction.TASK_MODIFY );
+
+            assertEquals( 1, IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ), "left out: " + setLeftOut );
+            removeActions( );
+        }
+    }
+
+    private static List<String> queue( int nIdTask, String... ids )
+    {
+        for ( String strId : ids )
+        {
+            DataSourceIncrementalService.addTask( DATA_SOURCE, strId, nIdTask );
+        }
+        return List.of( ids );
+    }
+
+    /** A data source with batches of one resource, that leaves some of them out */
+    private static class FilteringDataSource extends MockDataSource
+    {
+        private final Set<String> _setLeftOut;
+
+        FilteringDataSource( Set<String> setLeftOut )
+        {
+            _setLeftOut = setLeftOut;
+            setId( DATA_SOURCE );
+            setBatchSize( 1 );
+        }
+
+        @Override
+        public boolean removesResourcesLeftOut( )
+        {
+            return true;
+        }
+
+        @Override
+        public List<DataObject> getDataObjects( List<String> listIdDataObjects )
+        {
+            List<DataObject> listObjects = new ArrayList<>( );
+            listIdDataObjects.stream( ).filter( strId -> !_setLeftOut.contains( strId ) ).forEach( strId -> listObjects.add( new MockDataObject( strId ) ) );
+            return listObjects;
+        }
+    }
+
+    /** Notes the requests sent */
+    private static class RecordingElastic extends Elastic
+    {
+        private final List<String> _listSent = new ArrayList<>( );
+        private final List<String> _listDeleted = new ArrayList<>( );
+
+        RecordingElastic( )
+        {
+            super( SERVER_URL );
+        }
+
+        @Override
+        public String createByBulk( String strIndex, BulkRequest bulkRequest )
+        {
+            _listSent.add( strIndex );
+            return "{\"errors\":false,\"items\":[]}";
+        }
+
+        @Override
+        public String partialUpdate( String strIndex, String strId, Object object )
+        {
+            _listSent.add( strId );
+            return "{}";
+        }
+
+        @Override
+        public String deleteByQuery( String strIndex, String strQuery )
+        {
+            _listDeleted.add( strQuery );
+            return "{}";
+        }
     }
 
     private static Elastic refusingElastic( String strBody, List<String> listCreated )

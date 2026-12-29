@@ -77,7 +77,8 @@ public interface DataSource
     List<String> getIdDataObjects( );
 
     /**
-     * Get the full data objects from given list of ids
+     * Get the full data objects from given list of ids. A resource that no longer exists or that is not to be indexed is left out. A failure of the reading
+     * must be thrown, never given as an empty or partial list.
      * 
      * @param listIdDataObjects
      * @return the collection of the data objects corresponsing to given list of id objects.
@@ -99,6 +100,22 @@ public interface DataSource
      */
 
     Iterator<DataObject> getDataObjectsIterator( List<String> listIdDataObjects );
+
+    /**
+     * Tells if the incremental indexing removes from the index the resources that {@link #getDataObjects(List)} leaves out. A data source returns true only if
+     * it keeps these three rules, otherwise documents would be missing in the index:
+     * <ul>
+     * <li>a resource is queued only after the commit of its data (see TransactionManager.runAfterCommit),</li>
+     * <li>each resource to index gives an object that has the identifier that was asked for; other objects may be added, a history for example,</li>
+     * <li>a failure of the reading is thrown.</li>
+     * </ul>
+     *
+     * @return true if the document of a resource left out is removed, false by default: the resource then stays in the queue, with a warning
+     */
+    default boolean removesResourcesLeftOut( )
+    {
+        return false;
+    }
 
     /**
      * Returns the BatchSize

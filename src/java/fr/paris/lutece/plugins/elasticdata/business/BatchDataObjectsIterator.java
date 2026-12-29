@@ -51,17 +51,20 @@ public class BatchDataObjectsIterator implements Iterator<DataObject>
     private Queue<DataObject> _queueTmpDataObject;
     private int _nNextFirstId = 0;
 
+    /**
+     * Constructor. Nothing is read before the first call of hasNext or next: the indexing reads its queue first, and the data after it.
+     *
+     * @param dataSource
+     *            the data source
+     * @param listIdDataObjects
+     *            the ids of the objects to read
+     */
     public BatchDataObjectsIterator( DataSource dataSource, List<String> listIdDataObjects )
     {
         _queueTmpDataObject = new ConcurrentLinkedQueue<>( );
         _dataSource = dataSource;
         _nBatchSize = dataSource.getBatchSize( );
         _listIdDataObjects = listIdDataObjects;
-        // Initialize the array of data objects with the firsts objects.
-        List<String> listIdDataObjectsSublist = loadNextDataObjectsId( 0 );
-        _nNextFirstId = _nBatchSize;
-        _queueTmpDataObject.addAll( dataSource.getDataObjects( listIdDataObjectsSublist ) );
-
     }
 
     /**
@@ -70,7 +73,8 @@ public class BatchDataObjectsIterator implements Iterator<DataObject>
     @Override
     public boolean hasNext( )
     {
-        return ( _queueTmpDataObject.size( ) > 0 );
+        loadNextDataObjects( );
+        return !_queueTmpDataObject.isEmpty( );
     }
 
     /**
@@ -79,25 +83,29 @@ public class BatchDataObjectsIterator implements Iterator<DataObject>
     @Override
     public DataObject next( )
     {
-        if ( _queueTmpDataObject.isEmpty( ) )
+        if ( !hasNext( ) )
+        {
             throw new NoSuchElementException( );
+        }
+        return _queueTmpDataObject.poll( );
+    }
 
-        DataObject dataObj = _queueTmpDataObject.poll( );
+    /**
+     * When the objects read are used up, reads the next batches until one gives an object: the data source may give none for a whole batch (removed
+     * resources, resources that are not to be indexed), and the following batches must be read all the same
+     */
+    private void loadNextDataObjects( )
+    {
         while ( _queueTmpDataObject.isEmpty( ) )
         {
             List<String> listIdDataObjectsSublist = loadNextDataObjectsId( _nNextFirstId );
-            if ( !listIdDataObjectsSublist.isEmpty( ) )
+            if ( listIdDataObjectsSublist.isEmpty( ) )
             {
-                _nNextFirstId += _nBatchSize;
-                _queueTmpDataObject.addAll( _dataSource.getDataObjects( listIdDataObjectsSublist ) );
+                return;
             }
-            else
-            {
-                break;
-            }
+            _nNextFirstId += _nBatchSize;
+            _queueTmpDataObject.addAll( _dataSource.getDataObjects( listIdDataObjectsSublist ) );
         }
-
-        return dataObj;
     }
 
     /**

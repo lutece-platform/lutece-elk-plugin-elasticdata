@@ -50,7 +50,7 @@ public class MockDataObject implements DataObject
      * @param strId
      *            An object id
      */
-    MockDataObject( String strId )
+    public MockDataObject( String strId )
     {
         _strId = strId;
     }
