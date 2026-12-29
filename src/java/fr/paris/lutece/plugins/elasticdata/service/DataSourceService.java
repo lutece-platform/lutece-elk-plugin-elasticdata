@@ -147,7 +147,7 @@ public final class DataSourceService
      *            the failure
      * @return the reason
      */
-    static String getReason( ElasticClientException e )
+    static String getReason( Exception e )
     {
         InvalidResponseStatus refusal = ExceptionUtils.throwableOfType( e, InvalidResponseStatus.class );
         return refusal != null ? "status " + refusal.getResponseStatus( ) : RepeatedErrorLog.describe( e );
@@ -190,6 +190,13 @@ public final class DataSourceService
             dataSource.getIndexingStatus( ).getSbLogs( ).append( MESSAGE_ERROR );
             LOGGER.error( "The full indexing of the data source '{}' failed ({})", dataSource.getId( ), getReason( e ) );
             LOGGER.debug( "Failed full indexing of the data source '{}'", dataSource.getId( ), e );
+        }
+        catch( RuntimeException e )
+        {
+            // the data source could not read its objects
+            dataSource.getIndexingStatus( ).getSbLogs( ).append( MESSAGE_ERROR );
+            LOGGER.error( "The full indexing of the data source '{}' failed, its index is incomplete: start it again", dataSource.getId( ),
+                    RepeatedErrorLog.withoutMessages( e ) );
         }
         finally
         {

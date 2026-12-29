@@ -98,7 +98,7 @@ public final class DataSourceIncrementalService
                 processIncrementalIndexing( dataSource );
                 indexingDone( dataSource );
             }
-            catch( ElasticClientException e )
+            catch( ElasticClientException | RuntimeException e )
             {
                 indexingFailed( dataSource, e );
                 builder.append( DataSourceService.MESSAGE_ERROR );
@@ -117,14 +117,23 @@ public final class DataSourceIncrementalService
      * @param e
      *            the failure
      */
-    static void indexingFailed( DataSource dataSource, ElasticClientException e )
+    static void indexingFailed( DataSource dataSource, Exception e )
     {
         String strReason = DataSourceService.getReason( e );
         String strKey = dataSource.getId( ) + KEY_SEPARATOR + strReason;
         CURRENT_KEYS.computeIfAbsent( dataSource.getId( ), key -> ConcurrentHashMap.newKeySet( ) ).add( strKey );
         LOGGER.debug( "Failed incremental indexing of the data source '{}'", dataSource.getId( ), e );
-        REPEATED_ERRORS.errorWithoutException( strKey, "The incremental indexing of the data source '" + dataSource.getId( ) + "' failed (" + strReason
-                + "), its actions stay in the queue for the next run", e );
+        String strMessage = "The incremental indexing of the data source '" + dataSource.getId( ) + "' failed (" + strReason
+                + "), its actions stay in the queue for the next run";
+        if ( e instanceof RuntimeException )
+        {
+            // not an answer of Elasticsearch: the stack is needed
+            REPEATED_ERRORS.error( strKey, strMessage, RepeatedErrorLog.withoutMessages( e ) );
+        }
+        else
+        {
+            REPEATED_ERRORS.errorWithoutException( strKey, strMessage, e );
+        }
     }
 
     /**
@@ -162,7 +171,7 @@ public final class DataSourceIncrementalService
                     processIncrementalIndexing( dataSource );
                     indexingDone( dataSource );
                 }
-                catch( ElasticClientException e )
+                catch( ElasticClientException | RuntimeException e )
                 {
                     dataSource.getIndexingStatus( ).getSbLogs( ).append( DataSourceService.MESSAGE_ERROR );
                     indexingFailed( dataSource, e );
