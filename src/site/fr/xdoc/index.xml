@@ -39,6 +39,22 @@
                 </p>
                 Google Traduction pour les entreprises :Google Kit du traducteurGadget TraductionOutil d'aide à l'export
             </subsection>
+            <subsection name="Indexation et erreurs">
+                <p>Deux démons remplissent les index :</p>
+                <ul>
+                    <li><code>fullIndexingDaemon</code> (toutes les 86400 secondes par défaut) indexe tous les documents des sources de données qui l'utilisent.</li>
+                    <li><code>incrementalIndexingDaemon</code> (toutes les 3000 secondes par défaut) ne traite que les changements gardés dans la table <code>elasticdata_indexer_action</code>.</li>
+                </ul>
+                <p>Leurs intervalles sont dans <b>elasticdata.properties</b> : <code>daemon.&lt;id du démon&gt;.interval</code> en secondes, <code>daemon.&lt;id du démon&gt;.onstartup</code> pour les démarrer avec le site (1) ou non (0).</p>
+                <p>L'indexation incrémentale lit les identifiants des actions avant les documents, et ne retire que ces identifiants, une fois les documents pris par Elasticsearch. Un changement fait entre-temps a une nouvelle action, qui reste pour le passage suivant.</p>
+                <p>Elasticsearch répond 200 à un envoi groupé même s'il refuse certains documents : le plugin lit donc le statut de chaque document.</p>
+                <ul>
+                    <li>Les documents refusés sont comptés dans un WARN, avec le statut et le type de la première erreur. Leurs identifiants sont donnés au niveau DEBUG, jamais leur contenu.</li>
+                    <li>Dans l'indexation incrémentale, l'action d'un document refusé reste : le document est essayé de nouveau au passage suivant.</li>
+                    <li>Dans les autres écritures, un refus qui ne vient pas du contenu (serveur surchargé, index fermé ou bloqué, droit manquant) fait échouer l'indexation, pour que l'appelant puisse la refaire. Un document dont le contenu est refusé (statut 400) n'est pas dans l'index tant qu'il n'est pas corrigé et indexé de nouveau.</li>
+                </ul>
+                <p>L'événement <code>DataSourceIndexedEvent</code> est envoyé à la fin d'une indexation. Une erreur d'un de ses observateurs est écrite dans les journaux.</p>
+            </subsection>
         </section>
     </body>
 </document>

@@ -61,6 +61,9 @@ final class BulkResult
     private String _strFirstError = StringUtils.EMPTY;
     private boolean _bTemporary;
 
+    /**
+     * Private constructor, see {@link #read(String)}
+     */
     private BulkResult( )
     {
     }
@@ -102,6 +105,12 @@ final class BulkResult
         return result;
     }
 
+    /**
+     * Keeps a document if it is refused
+     *
+     * @param document
+     *            the answer about one document of the request
+     */
     private void add( JSONObject document )
     {
         int nStatus = document.optInt( "status" );

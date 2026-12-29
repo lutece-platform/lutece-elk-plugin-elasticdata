@@ -29,6 +29,25 @@ NB : modules should be activated into the **Plugins Management** admin feature.
 
 See the [Lutece Wiki](http://wiki.lutece.paris.fr) to learn how to develop ElaticData modules.
 
+## Indexing and errors
+
+Two daemons fill the indexes:
+
+* `fullIndexingDaemon` (every 86400 seconds by default) indexes all the documents of the data sources that use it.
+* `incrementalIndexingDaemon` (every 3000 seconds by default) only does the changes kept in the table `elasticdata_indexer_action`.
+
+Their intervals are in **elasticdata.properties**: `daemon.<daemon id>.interval` in seconds, `daemon.<daemon id>.onstartup` to start them with the site (1) or not (0).
+
+The incremental indexing reads the ids of the actions before the documents, and removes these ids only, once Elasticsearch has taken the documents. A change made meanwhile has a new action, which stays for the next run.
+
+Elasticsearch answers 200 to a bulk request even when it refuses some of its documents, so the plugin reads the status of each document:
+
+* The refused documents are counted in a WARN, with the status and the type of the first error. Their ids are given at the DEBUG level, never their content.
+* In the incremental indexing, the action of a refused document stays: the document is tried again at the next run.
+* In the other writes, a refusal that is not about the content (server overloaded, index closed or blocked, missing right) makes the indexing fail, so that the caller can do it again. A document whose content is refused (status 400) is not in the index until it is corrected and indexed again.
+
+The event `DataSourceIndexedEvent` is sent at the end of an indexing. An error of one of its observers is written in the log.
+
 
 [Maven documentation and reports](http://dev.lutece.paris.fr/plugins/plugin-elasticdata/)
 

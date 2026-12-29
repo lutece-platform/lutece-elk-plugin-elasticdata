@@ -38,6 +38,22 @@ elasticdata.elastic_server.url=http://localhost:9200
                     See the <a href="http://wiki.lutece.paris.fr">Lutece Wiki</a> to learn how to develop ElaticData modules.
                 </p>
             </subsection>
+            <subsection name="Indexing and errors">
+                <p>Two daemons fill the indexes:</p>
+                <ul>
+                    <li><code>fullIndexingDaemon</code> (every 86400 seconds by default) indexes all the documents of the data sources that use it.</li>
+                    <li><code>incrementalIndexingDaemon</code> (every 3000 seconds by default) only does the changes kept in the table <code>elasticdata_indexer_action</code>.</li>
+                </ul>
+                <p>Their intervals are in <b>elasticdata.properties</b>: <code>daemon.&lt;daemon id&gt;.interval</code> in seconds, <code>daemon.&lt;daemon id&gt;.onstartup</code> to start them with the site (1) or not (0).</p>
+                <p>The incremental indexing reads the ids of the actions before the documents, and removes these ids only, once Elasticsearch has taken the documents. A change made meanwhile has a new action, which stays for the next run.</p>
+                <p>Elasticsearch answers 200 to a bulk request even when it refuses some of its documents, so the plugin reads the status of each document:</p>
+                <ul>
+                    <li>The refused documents are counted in a WARN, with the status and the type of the first error. Their ids are given at the DEBUG level, never their content.</li>
+                    <li>In the incremental indexing, the action of a refused document stays: the document is tried again at the next run.</li>
+                    <li>In the other writes, a refusal that is not about the content (server overloaded, index closed or blocked, missing right) makes the indexing fail, so that the caller can do it again. A document whose content is refused (status 400) is not in the index until it is corrected and indexed again.</li>
+                </ul>
+                <p>The event <code>DataSourceIndexedEvent</code> is sent at the end of an indexing. An error of one of its observers is written in the log.</p>
+            </subsection>
         </section>
     </body>
 </document>
