@@ -120,7 +120,8 @@ public interface DataSource
     /**
      * Gives the query of the documents that depend on resources and that have their own identifier, a history for example. They are removed from the index with
      * the document of their resource. The query may also find documents of other sites that share the index: only the documents whose identifier starts with
-     * the name of this site and the identifier of this data source are removed.
+     * the name of this site and the identifier of this data source are removed. The query must be valid: a refusal of the server (status 400) is taken for a
+     * server older than Elasticsearch 7.12, and the documents that depend on the resources then stay in the index, with an error in the logs.
      *
      * @param listIdResource
      *            the identifiers of the resources to remove
