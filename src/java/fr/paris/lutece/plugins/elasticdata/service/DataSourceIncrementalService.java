@@ -594,7 +594,8 @@ public final class DataSourceIncrementalService
     }
 
     /**
-     * Merge a new task into the action already queued for the same resource: a deletion cancels a queued creation and replaces a queued modification,
+     * Merge a new task into the action already queued for the same resource: a deletion replaces it, even a creation, because a
+     * data source may queue as a creation the change of a resource already in the index,
      * a new change of a resource to index replaces the queued action, that an indexing in progress may be about to remove, any other task is already covered
      * 
      * @param indexerAction
@@ -611,10 +612,6 @@ public final class DataSourceIncrementalService
         }
 
         IndexerActionHome.remove( indexerAction.getId( ) );
-        if ( indexerAction.getIdTask( ) == IndexerAction.TASK_CREATE && nIdTask == IndexerAction.TASK_DELETE )
-        {
-            return true;
-        }
         if ( nIdTask == IndexerAction.TASK_DELETE )
         {
             indexerAction.setIdTask( nIdTask );

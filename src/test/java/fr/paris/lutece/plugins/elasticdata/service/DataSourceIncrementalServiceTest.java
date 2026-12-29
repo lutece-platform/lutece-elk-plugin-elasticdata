@@ -152,11 +152,14 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
     {
         DataSourceIncrementalService.addTask( DATA_SOURCE, RESOURCE, IndexerAction.TASK_CREATE );
         DataSourceIncrementalService.addTask( DATA_SOURCE, RESOURCE, IndexerAction.TASK_DELETE );
-        assertTrue( IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).isEmpty( ) );
+        List<IndexerAction> listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
+        assertEquals( 1, listActions.size( ), "the resource may already be in the index: its deletion is kept" );
+        assertEquals( IndexerAction.TASK_DELETE, listActions.get( 0 ).getIdTask( ) );
 
+        removeActions( );
         DataSourceIncrementalService.addTask( DATA_SOURCE, RESOURCE, IndexerAction.TASK_MODIFY );
         DataSourceIncrementalService.addTask( DATA_SOURCE, RESOURCE, IndexerAction.TASK_DELETE );
-        List<IndexerAction> listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
+        listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
         assertEquals( 1, listActions.size( ) );
         assertEquals( IndexerAction.TASK_DELETE, listActions.get( 0 ).getIdTask( ) );
     }
