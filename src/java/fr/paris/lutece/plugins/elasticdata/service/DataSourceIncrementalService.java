@@ -76,6 +76,8 @@ public final class DataSourceIncrementalService
 	private static ManagedThreadFactory _threadFactory = CDI.current( ).select( ManagedThreadFactory.class ).get( );
     // Striped locks of the queue: the tasks of one resource (the CREATE and UPDATE events of one submission) are queued one after the other on an instance
     private static final int TASK_LOCKS_COUNT = 64;
+    private static final int QUEUE_ATTEMPTS = 3;
+    private static final String KEY_QUEUE = "elasticdata.queue";
     private static final Object [ ] TASK_LOCKS = createTaskLocks( );
 
     private DataSourceIncrementalService( )
@@ -532,25 +534,34 @@ public final class DataSourceIncrementalService
      */
     private static void queueTask( String strIdDataSource, String strIdResource, int nIdTask )
     {
-        IndexerAction indexerAction = IndexerActionHome.findByIdResource( strIdResource, strIdDataSource );
-
-        if ( indexerAction == null )
+        for ( int i = 0; i < QUEUE_ATTEMPTS; i++ )
         {
-            indexerAction = new IndexerAction( );
-            indexerAction.setIdDataSource( strIdDataSource );
-            indexerAction.setIdResource( strIdResource );
-            indexerAction.setIdTask( nIdTask );
-            if ( IndexerActionHome.createIfAbsent( indexerAction ) )
+            IndexerAction indexerAction = IndexerActionHome.findByIdResource( strIdResource, strIdDataSource );
+            boolean bQueued;
+
+            if ( indexerAction == null )
             {
+                indexerAction = new IndexerAction( );
+                indexerAction.setIdDataSource( strIdDataSource );
+                indexerAction.setIdResource( strIdResource );
+                indexerAction.setIdTask( nIdTask );
+                bQueued = IndexerActionHome.createIfAbsent( indexerAction );
+            }
+            else
+            {
+                bQueued = mergeTask( indexerAction, nIdTask );
+            }
+
+            if ( bQueued )
+            {
+                REPEATED_ERRORS.end( KEY_QUEUE );
                 return;
             }
-            indexerAction = IndexerActionHome.findByIdResource( strIdResource, strIdDataSource );
+            // another instance queued or removed an action of this resource meanwhile: read the queue again
         }
 
-        if ( indexerAction != null )
-        {
-            mergeTask( indexerAction, nIdTask );
-        }
+        REPEATED_ERRORS.errorWithoutException( KEY_QUEUE, "The change of the resource " + strIdResource + " of the data source " + strIdDataSource
+                + " is not queued: the index is not updated for it" );
     }
 
     /**
@@ -590,23 +601,25 @@ public final class DataSourceIncrementalService
      *            the queued action
      * @param nIdTask
      *            the new task id
+     * @return false if another instance queued an action for this resource meanwhile: the task has to be merged into that one
      */
-    private static void mergeTask( IndexerAction indexerAction, int nIdTask )
+    private static boolean mergeTask( IndexerAction indexerAction, int nIdTask )
     {
+        if ( indexerAction.getIdTask( ) == IndexerAction.TASK_DELETE )
+        {
+            return true;
+        }
+
+        IndexerActionHome.remove( indexerAction.getId( ) );
         if ( indexerAction.getIdTask( ) == IndexerAction.TASK_CREATE && nIdTask == IndexerAction.TASK_DELETE )
         {
-            IndexerActionHome.remove( indexerAction.getId( ) );
+            return true;
         }
-        else
-            if ( indexerAction.getIdTask( ) != IndexerAction.TASK_DELETE )
-            {
-                IndexerActionHome.remove( indexerAction.getId( ) );
-                if ( nIdTask == IndexerAction.TASK_DELETE )
-                {
-                    indexerAction.setIdTask( nIdTask );
-                }
-                IndexerActionHome.createIfAbsent( indexerAction );
-            }
+        if ( nIdTask == IndexerAction.TASK_DELETE )
+        {
+            indexerAction.setIdTask( nIdTask );
+        }
+        return IndexerActionHome.createIfAbsent( indexerAction );
     }
 
     /**
