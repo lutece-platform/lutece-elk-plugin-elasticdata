@@ -138,6 +138,17 @@ public final class IndexerActionHome
     }
 
     /**
+     * Remove actions by their own identifiers: an action queued since then for the same resource stays
+     *
+     * @param listIds
+     *            The identifiers of the actions
+     */
+    public static void removeByIds( List<Integer> listIds )
+    {
+        _dao.deleteByIds( listIds, _plugin );
+    }
+
+    /**
      * Returns an instance of a indexerAction whose identifier is specified in parameter
      * 
      * @param nKey

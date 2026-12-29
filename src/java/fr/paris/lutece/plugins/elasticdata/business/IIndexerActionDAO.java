@@ -113,6 +113,16 @@ public interface IIndexerActionDAO
      */
     void deleteByIdResourceList( List<String> listIdResource, String strIdDataSource, int nIdTask, Plugin plugin );
 
+    /**
+     * Delete actions by their own identifiers
+     *
+     * @param listIds
+     *            The identifiers of the actions
+     * @param plugin
+     *            the Plugin
+     */
+    void deleteByIds( List<Integer> listIds, Plugin plugin );
+
     ///////////////////////////////////////////////////////////////////////////
     // Finders
 

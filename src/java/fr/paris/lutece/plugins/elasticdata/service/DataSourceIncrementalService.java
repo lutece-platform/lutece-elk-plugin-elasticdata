@@ -34,9 +34,11 @@
 package fr.paris.lutece.plugins.elasticdata.service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -270,6 +272,7 @@ public final class DataSourceIncrementalService
      */
     public static int insertObjects( Elastic elastic, DataSource dataSource, Iterator<DataObject> iterateDataObjects ) throws ElasticClientException
     {
+        Map<String, Integer> mapActions = getActionsBeforeReading( dataSource, IndexerAction.TASK_CREATE );
         List<DataObject> listBatch = new ArrayList<>( );
         int nCount = 0;
         BulkRequest br;
@@ -296,10 +299,20 @@ public final class DataSourceIncrementalService
                 try
                 {
                     TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
-                    String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
-                    LOGGER.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
+                    BulkResult result = BulkResult.read( elastic.createByBulk( dataSource.getTargetIndexName( ), br ) );
+                    result.logRefusals( dataSource );
 
-                    IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ), IndexerAction.TASK_CREATE );
+                    // the resource of a refused document keeps its action: the resources and the documents of the batch are in the same order
+                    List<String> listIndexed = new ArrayList<>( );
+                    for ( int i = 0; i < listBatch.size( ); i++ )
+                    {
+                        if ( !result.getRefusedDocuments( ).contains( listBatch.get( i ).getId( ) ) )
+                        {
+                            listIndexed.add( listIdResource.get( i ) );
+                        }
+                    }
+                    nCount -= listBatch.size( ) - listIndexed.size( );
+                    removeActions( mapActions, listIndexed );
                     listIdResource.clear( );
                     listBatch.clear( );
 
@@ -333,6 +346,7 @@ public final class DataSourceIncrementalService
      */
     public static int updateObjects( Elastic elastic, DataSource dataSource, Iterator<DataObject> iterateDataObjects ) throws ElasticClientException
     {
+        Map<String, Integer> mapActions = getActionsBeforeReading( dataSource, IndexerAction.TASK_MODIFY );
         List<DataObject> listBatch = new ArrayList<>( );
         List<String> listIdResource = new ArrayList<>( );
         int nCount = 0;
@@ -360,7 +374,7 @@ public final class DataSourceIncrementalService
                         LOGGER.debug( "ElasticData : Response of the partial update : {} characters", ( ) -> StringUtils.length( strResponse ) );
                         nCount++;
                     }
-                    IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ), IndexerAction.TASK_MODIFY );
+                    removeActions( mapActions, listIdResource );
                     listIdResource.clear( );
                     listBatch.clear( );
                     TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
@@ -423,6 +437,7 @@ public final class DataSourceIncrementalService
      */
     public static int deleteByQuery( DataSource dataSource, List<String> listIdResource ) throws ElasticClientException
     {
+        Map<String, Integer> mapActions = getActionsBeforeReading( dataSource, IndexerAction.TASK_DELETE );
         try
         {
             TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
@@ -430,7 +445,7 @@ public final class DataSourceIncrementalService
             List<String> idDocumentList = listIdResource.stream( ).map( idDataObject -> DataSourceService.getIdDocument( dataSource.getId( ), idDataObject ) )
                     .collect( Collectors.toList( ) );
             elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( idDocumentList ) + "}}}" );
-            IndexerActionHome.removeByIdResourceList( listIdResource, dataSource.getId( ), IndexerAction.TASK_DELETE );
+            removeActions( mapActions, listIdResource );
             TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
             int nSize = idDocumentList.size( );
             DataSourceService.updateIndexingStatus( dataSource, nSize );
@@ -441,6 +456,38 @@ public final class DataSourceIncrementalService
             TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
             throw new ElasticClientException( "ElasticData deleteByQuery error", e );
         }
+    }
+
+    /**
+     * Get the actions queued before the data of the resources are read
+     * 
+     * @param dataSource
+     *            The data source
+     * @param nIdTask
+     *            The task
+     * @return the id of the action of each resource
+     */
+    private static Map<String, Integer> getActionsBeforeReading( DataSource dataSource, int nIdTask )
+    {
+        Map<String, Integer> mapActions = new HashMap<>( );
+        for ( IndexerAction action : IndexerActionHome.getIndexerActionsList( dataSource.getId( ), nIdTask ) )
+        {
+            mapActions.put( action.getIdResource( ), action.getId( ) );
+        }
+        return mapActions;
+    }
+
+    /**
+     * Remove the actions that are done, by their own id: a change queued since then has another action, because the data may have been read before it
+     * 
+     * @param mapActions
+     *            the actions read before the data
+     * @param listIdResource
+     *            the resources indexed
+     */
+    private static void removeActions( Map<String, Integer> mapActions, List<String> listIdResource )
+    {
+        IndexerActionHome.removeByIds( listIdResource.stream( ).map( mapActions::get ).filter( Objects::nonNull ).toList( ) );
     }
 
     /**
@@ -528,7 +575,7 @@ public final class DataSourceIncrementalService
 
     /**
      * Merge a new task into the action already queued for the same resource: a deletion cancels a queued creation and replaces a queued modification,
-     * any other task is already covered by the queued action
+     * a new change of a resource to index replaces the queued action, that an indexing in progress may be about to remove, any other task is already covered
      * 
      * @param indexerAction
      *            the queued action
@@ -542,10 +589,14 @@ public final class DataSourceIncrementalService
             IndexerActionHome.remove( indexerAction.getId( ) );
         }
         else
-            if ( indexerAction.getIdTask( ) == IndexerAction.TASK_MODIFY && nIdTask == IndexerAction.TASK_DELETE )
+            if ( indexerAction.getIdTask( ) != IndexerAction.TASK_DELETE )
             {
-                indexerAction.setIdTask( nIdTask );
-                IndexerActionHome.update( indexerAction );
+                IndexerActionHome.remove( indexerAction.getId( ) );
+                if ( nIdTask == IndexerAction.TASK_DELETE )
+                {
+                    indexerAction.setIdTask( nIdTask );
+                }
+                IndexerActionHome.createIfAbsent( indexerAction );
             }
     }
 

@@ -49,6 +49,7 @@ import org.junit.jupiter.api.Test;
 import fr.paris.lutece.plugins.elasticdata.business.IndexerAction;
 import fr.paris.lutece.plugins.elasticdata.business.IndexerActionHome;
 import fr.paris.lutece.plugins.elasticdata.business.mock.MockDataSource;
+import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
 import fr.paris.lutece.test.LuteceTestCase;
@@ -215,6 +216,33 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
     }
 
     /**
+     * A resource changed again while its update is sent: its data were read before the change, the new action stays in the queue
+     *
+     * @throws ElasticClientException
+     *             if the update fails
+     */
+    @Test
+    public void testChangeQueuedDuringTheUpdateStaysInTheQueue( ) throws ElasticClientException
+    {
+        MockDataSource dataSource = queueModifications( );
+        String strChanged = dataSource.getIdDataObjects( ).get( 0 );
+
+        DataSourceIncrementalService.updateObjects( new Elastic( SERVER_URL )
+        {
+            @Override
+            public String partialUpdate( String strIndex, String strId, Object object )
+            {
+                DataSourceIncrementalService.addTask( DATA_SOURCE, strChanged, IndexerAction.TASK_MODIFY );
+                return "{}";
+            }
+        }, dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) );
+
+        List<IndexerAction> listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
+        assertEquals( 1, listActions.size( ) );
+        assertEquals( strChanged, listActions.get( 0 ).getIdResource( ) );
+    }
+
+    /**
      * The actions stay in the queue when Elasticsearch does not answer: the next run does them
      */
     @Test
@@ -269,6 +297,40 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
 
         assertTrue( listCreated.isEmpty( ) );
         assertEquals( dataSource.getIdDataObjects( ).size( ), IndexerActionHome.getIndexerActionsList( DATA_SOURCE ).size( ) );
+    }
+
+    /**
+     * Elasticsearch answers 200 to a bulk request even when it refuses a document: this one keeps its action
+     *
+     * @throws ElasticClientException
+     *             if the request fails
+     */
+    @Test
+    public void testDocumentRefusedByABulkRequestStaysInTheQueue( ) throws ElasticClientException
+    {
+        MockDataSource dataSource = new MockDataSource( );
+        dataSource.setId( DATA_SOURCE );
+        for ( String strId : dataSource.getIdDataObjects( ) )
+        {
+            DataSourceIncrementalService.addTask( DATA_SOURCE, strId, IndexerAction.TASK_CREATE );
+        }
+        String strRefused = dataSource.getIdDataObjects( ).get( 0 );
+        String strDocument = DataSourceService.getIdDocument( DATA_SOURCE, strRefused );
+
+        int nCount = DataSourceIncrementalService.insertObjects( new Elastic( SERVER_URL )
+        {
+            @Override
+            public String createByBulk( String strIndex, BulkRequest bulkRequest )
+            {
+                return "{\"errors\":true,\"items\":[{\"index\":{\"_id\":\"" + strDocument
+                        + "\",\"status\":400,\"error\":{\"type\":\"document_parsing_exception\"}}},{\"index\":{\"_id\":\"other\",\"status\":201}}]}";
+            }
+        }, dataSource, dataSource.getDataObjects( dataSource.getIdDataObjects( ) ).iterator( ) );
+
+        List<IndexerAction> listActions = IndexerActionHome.getIndexerActionsList( DATA_SOURCE );
+        assertEquals( 1, listActions.size( ) );
+        assertEquals( strRefused, listActions.get( 0 ).getIdResource( ) );
+        assertEquals( dataSource.getIdDataObjects( ).size( ) - 1, nCount );
     }
 
     private static Elastic refusingElastic( String strBody, List<String> listCreated )

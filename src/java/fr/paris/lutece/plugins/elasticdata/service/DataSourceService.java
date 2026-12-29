@@ -447,8 +447,13 @@ public final class DataSourceService
                 {
                     elastic = getElastic( );
                 }
-                String strResponse = elastic.createByBulk( dataSource.getTargetIndexName( ), br );
-                LOGGER.debug( "ElasticData : Response of the posted bulk request : {} characters", ( ) -> StringUtils.length( strResponse ) );
+                BulkResult result = BulkResult.read( elastic.createByBulk( dataSource.getTargetIndexName( ), br ) );
+                result.logRefusals( dataSource );
+                if ( result.isTemporary( ) )
+                {
+                    throw new ElasticClientException( "ElasticData : Elasticsearch could not take all the documents of the bulk request", null );
+                }
+                nCount -= result.getRefusedDocuments( ).size( );
                 listBatch.clear( );
             }
             updateIndexingStatus( dataSource, nCount );
