@@ -560,6 +560,7 @@ public final class DataSourceIncrementalService
             {
                 List<String> idDocumentList = listGroup.stream( ).map( idDataObject -> DataSourceService.getIdDocument( dataSource.getId( ), idDataObject ) )
                         .collect( Collectors.toList( ) );
+                addLinkedDocuments( elastic, dataSource, listGroup, idDocumentList );
                 TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
                 for ( int nFirstId = 0; nFirstId < idDocumentList.size( ); nFirstId += MAX_DELETE_TERMS )
                 {
@@ -594,6 +595,37 @@ public final class DataSourceIncrementalService
     static void deleteDocumentsByIds( Elastic elastic, DataSource dataSource, List<String> listIds ) throws ElasticClientException
     {
         elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( listIds ) + "}}}" );
+    }
+
+    /**
+     * Add the identifiers of the documents linked to resources, if the data source has some. Several sites may share the index: their documents are left out.
+     * 
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     * @param listIdResource
+     *            The list of resource identifiers
+     * @param listIdDocument
+     *            The list to complete
+     * @throws ElasticClientException
+     *             If an error occurs accessing to ElasticSearch
+     */
+    private static void addLinkedDocuments( Elastic elastic, DataSource dataSource, List<String> listIdResource, List<String> listIdDocument )
+            throws ElasticClientException
+    {
+        String strQuery = dataSource.getLinkedDocumentsQuery( listIdResource );
+        if ( StringUtils.isNotBlank( strQuery ) )
+        {
+            String strPrefix = DataSourceService.getIdDocument( dataSource.getId( ), StringUtils.EMPTY );
+            elastic.scanIds( dataSource.getTargetIndexName( ), strQuery, strId -> {
+                if ( strId.startsWith( strPrefix ) )
+                {
+                    listIdDocument.add( strId );
+                }
+                return true;
+            } );
+        }
     }
 
     /**

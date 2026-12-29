@@ -474,6 +474,43 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
         }
     }
 
+    /**
+     * The documents linked to a resource are removed with it, not those of another site that shares the index
+     *
+     * @throws ElasticClientException
+     *             if the indexing fails
+     */
+    @Test
+    public void testLinkedDocumentsOfThisSiteAreRemoved( ) throws ElasticClientException
+    {
+        String strHistory = DataSourceService.getIdDocument( DATA_SOURCE, "history_7" );
+        List<String> listQueries = new ArrayList<>( );
+        RecordingElastic elastic = new RecordingElastic( )
+        {
+            @Override
+            public boolean scanIds( String strIndex, String strQuery, IdPredicate predicate ) throws ElasticClientException
+            {
+                listQueries.add( strQuery );
+                return predicate.test( strHistory ) && predicate.test( "other-" + strHistory ) && predicate.test( "history_7" );
+            }
+        };
+        FilteringDataSource dataSource = new FilteringDataSource( Set.of( "1" ) )
+        {
+            @Override
+            public String getLinkedDocumentsQuery( List<String> listIdResource )
+            {
+                return "linked to " + listIdResource;
+            }
+        };
+
+        DataSourceIncrementalService.processIncrementalIndexing( elastic, dataSource, queue( IndexerAction.TASK_CREATE, "1" ), IndexerAction.TASK_CREATE );
+
+        assertEquals( List.of( "linked to [1]" ), listQueries );
+        assertEquals( 1, elastic._listDeleted.size( ) );
+        assertTrue( elastic._listDeleted.get( 0 ).contains( "[\"" + DataSourceService.getIdDocument( DATA_SOURCE, "1" ) + "\",\"" + strHistory + "\"]" ),
+                elastic._listDeleted.get( 0 ) );
+    }
+
     private static List<String> queue( int nIdTask, String... ids )
     {
         for ( String strId : ids )

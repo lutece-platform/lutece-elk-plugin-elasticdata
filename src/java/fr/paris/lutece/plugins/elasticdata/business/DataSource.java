@@ -118,6 +118,20 @@ public interface DataSource
     }
 
     /**
+     * Gives the query of the documents that depend on resources and that have their own identifier, a history for example. They are removed from the index with
+     * the document of their resource. The query may also find documents of other sites that share the index: only the documents whose identifier starts with
+     * the name of this site and the identifier of this data source are removed.
+     *
+     * @param listIdResource
+     *            the identifiers of the resources to remove
+     * @return an Elasticsearch query as JSON, without the "query" key, or null when there is no such document
+     */
+    default String getLinkedDocumentsQuery( List<String> listIdResource )
+    {
+        return null;
+    }
+
+    /**
      * Returns the BatchSize
      *
      * @return The BatchSize
