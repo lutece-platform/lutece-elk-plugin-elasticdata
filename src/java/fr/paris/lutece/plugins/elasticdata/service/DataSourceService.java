@@ -68,9 +68,10 @@ public final class DataSourceService
     static final String MESSAGE_ERROR = "Indexing error, see the application log\n";
     private static final String PROPERTY_ELASTIC_SERVER_LOGIN = "elasticdata.elastic_server.login";
     private static final String PROPERTY_ELASTIC_SERVER_PWD = "elasticdata.elastic_server.pwd";
+    private static final String PROPERTY_SHARED_INDEX = "elasticdata.shared_index";
     private static final String PROPERTY_ELASTIC_SERVER_URL = "elasticdata.elastic_server.url";
 
-    private static final String DEFAULT_ELASTIC_SERVER_URL = "httt://localhost:9200";
+    private static final String DEFAULT_ELASTIC_SERVER_URL = "http://localhost:9200";
     private static final String SERVER_URL = AppPropertiesService.getProperty( PROPERTY_ELASTIC_SERVER_URL, DEFAULT_ELASTIC_SERVER_URL );
     private static final String SERVER_LOGIN = AppPropertiesService.getProperty( PROPERTY_ELASTIC_SERVER_LOGIN );
     private static final String SERVEUR_PWD = AppPropertiesService.getProperty( PROPERTY_ELASTIC_SERVER_PWD );
@@ -170,11 +171,7 @@ public final class DataSourceService
             Elastic elastic = getElastic( );
             if ( bReset )
             {
-                if ( elastic.isExists( dataSource.getTargetIndexName( ) ) )
-                {
-                    elastic.deleteIndex( dataSource.getTargetIndexName( ) );
-                }
-                elastic.createMappings( dataSource.getTargetIndexName( ), getMappings( dataSource ) );
+                resetIndex( elastic, dataSource, AppPropertiesService.getPropertyBoolean( PROPERTY_SHARED_INDEX, false ) );
             }
             // Index the objects in bulk mode
             int nbDocsInsert = DataSourceIncrementalService.insertObjects( elastic, dataSource, dataSource.getDataObjectsIterator( ) );
@@ -203,6 +200,101 @@ public final class DataSourceService
             dataSource.getIndexingStatus( ).getIsRunning( ).set( false );
         }
 
+    }
+
+    /**
+     * Empty the index of a data source before a full indexing. An index of this site alone is deleted and created again with the present mappings. When other
+     * sites use the index, only the documents of this data source of this site are deleted, and the index keeps the mappings it cannot change.
+     *
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     * @param bShared
+     *            true if other sites may use the index
+     * @throws ElasticClientException
+     *             If an error occurs accessing to ElasticSearch
+     */
+    static void resetIndex( Elastic elastic, DataSource dataSource, boolean bShared ) throws ElasticClientException
+    {
+        String strIndex = dataSource.getTargetIndexName( );
+        boolean bExists = elastic.isExists( strIndex );
+        if ( bExists && bShared )
+        {
+            deleteDocumentsOfThisSite( elastic, dataSource );
+            updateMappingsOfSharedIndex( elastic, dataSource );
+            return;
+        }
+        if ( bExists )
+        {
+            elastic.deleteIndex( strIndex );
+        }
+        try
+        {
+            elastic.createMappings( strIndex, getMappings( dataSource ) );
+        }
+        catch( ElasticClientException e )
+        {
+            // two sites that start together both see a missing index
+            if ( !bShared || !elastic.isExists( strIndex ) )
+            {
+                throw e;
+            }
+            updateMappingsOfSharedIndex( elastic, dataSource );
+        }
+    }
+
+    /**
+     * Add the mappings of a data source to an index used by other sites. When they are refused, the index keeps the previous ones.
+     *
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     */
+    private static void updateMappingsOfSharedIndex( Elastic elastic, DataSource dataSource )
+    {
+        try
+        {
+            elastic.updateMappings( dataSource.getTargetIndexName( ), getMappings( dataSource ) );
+        }
+        catch( ElasticClientException e )
+        {
+            LOGGER.warn( "The mappings of the data source '{}' cannot be updated in its shared index ({}): the documents are indexed with the previous ones, until the index is deleted and indexed again by every site", dataSource.getId( ),
+                    getReason( e ) );
+        }
+    }
+
+    /**
+     * Delete all the documents of a data source written by this site: their identifiers start with the name of the site and the identifier of the data source
+     *
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     * @throws ElasticClientException
+     *             If an error occurs accessing to ElasticSearch
+     */
+    private static void deleteDocumentsOfThisSite( Elastic elastic, DataSource dataSource ) throws ElasticClientException
+    {
+        String strPrefix = getIdDocument( dataSource.getId( ), StringUtils.EMPTY );
+        List<String> listIds = new ArrayList<>( );
+        elastic.scanIds( dataSource.getTargetIndexName( ), "{\"match_all\":{}}", strId -> {
+            if ( strId.startsWith( strPrefix ) )
+            {
+                listIds.add( strId );
+            }
+            if ( listIds.size( ) == DataSourceIncrementalService.MAX_DELETE_TERMS )
+            {
+                DataSourceIncrementalService.deleteDocumentsByIds( elastic, dataSource, listIds );
+                listIds.clear( );
+            }
+            return true;
+        } );
+        if ( !listIds.isEmpty( ) )
+        {
+            DataSourceIncrementalService.deleteDocumentsByIds( elastic, dataSource, listIds );
+        }
     }
 
     /**

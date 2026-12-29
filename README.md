@@ -48,6 +48,15 @@ Elasticsearch answers 200 to a bulk request even when it refuses some of its doc
 
 The event `DataSourceIndexedEvent` is sent at the end of an indexing. An error of one of its observers is written in the log.
 
+### Several sites in the same index
+
+A full indexing with a reset deletes the index and creates it again. When several sites use the same indexes, each of them must have:
+
+* `elasticdata.shared_index=true` (false by default). The reset then deletes only the documents of the site. A site that does not set it deletes the documents of the other sites.
+* its own value of `lutece.name`. The identifiers of the documents start with it, and its default value is the same on every site.
+
+In a shared index, the type of an existing field cannot be changed: the new fields of the mappings are added, and a WARN is written when Elasticsearch refuses the mappings. To change a type, delete the index and run a full indexing on every site.
+
 
 [Maven documentation and reports](http://dev.lutece.paris.fr/plugins/plugin-elasticdata/)
 

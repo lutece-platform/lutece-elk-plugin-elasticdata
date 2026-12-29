@@ -69,7 +69,7 @@ public final class DataSourceIncrementalService
 {
     private static final Logger LOGGER = LogManager.getLogger( );
     /** Elasticsearch refuses a query of more than 65536 terms by default */
-    private static final int MAX_DELETE_TERMS = 10000;
+    static final int MAX_DELETE_TERMS = 10000;
     private static final String KEY_LEFT_OUT = "leftOut:";
     private static final RepeatedErrorLog REPEATED_ERRORS = new RepeatedErrorLog( LOGGER );
     private static final String KEY_SEPARATOR = " : ";
@@ -558,10 +558,14 @@ public final class DataSourceIncrementalService
             List<String> listGroup = listIdResource.subList( nFirst, Math.min( nFirst + nGroupSize, listIdResource.size( ) ) );
             try
             {
-                TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
                 List<String> idDocumentList = listGroup.stream( ).map( idDataObject -> DataSourceService.getIdDocument( dataSource.getId( ), idDataObject ) )
                         .collect( Collectors.toList( ) );
-                elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( idDocumentList ) + "}}}" );
+                TransactionManager.beginTransaction( DataSourceUtils.getPlugin( ) );
+                for ( int nFirstId = 0; nFirstId < idDocumentList.size( ); nFirstId += MAX_DELETE_TERMS )
+                {
+                    List<String> listIds = idDocumentList.subList( nFirstId, Math.min( nFirstId + MAX_DELETE_TERMS, idDocumentList.size( ) ) );
+                    deleteDocumentsByIds( elastic, dataSource, listIds );
+                }
                 removeActions( mapActions, listGroup );
                 TransactionManager.commitTransaction( DataSourceUtils.getPlugin( ) );
             }
@@ -573,6 +577,23 @@ public final class DataSourceIncrementalService
             DataSourceService.updateIndexingStatus( dataSource, nFirst + listGroup.size( ) );
         }
         return listIdResource.size( );
+    }
+
+    /**
+     * Delete documents by their identifiers in the index
+     *
+     * @param elastic
+     *            The Elastic Server
+     * @param dataSource
+     *            The data source
+     * @param listIds
+     *            The identifiers, not more than {@link #MAX_DELETE_TERMS}
+     * @throws ElasticClientException
+     *             If an error occurs accessing to ElasticSearch
+     */
+    static void deleteDocumentsByIds( Elastic elastic, DataSource dataSource, List<String> listIds ) throws ElasticClientException
+    {
+        elastic.deleteByQuery( dataSource.getTargetIndexName( ), "{\"query\" : { \"terms\" : {\"_id\" : " + new JSONArray( listIds ) + "}}}" );
     }
 
     /**
