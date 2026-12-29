@@ -55,7 +55,9 @@ import fr.paris.lutece.plugins.elasticdata.business.mock.MockDataSource;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
+import fr.paris.lutece.plugins.libraryelastic.util.ElasticNotSupportedException;
 import fr.paris.lutece.test.LuteceTestCase;
+import fr.paris.lutece.util.sql.TransactionManager;
 
 /**
  * Tests of the queue of the incremental indexing
@@ -509,6 +511,64 @@ public class DataSourceIncrementalServiceTest extends LuteceTestCase
         assertEquals( 1, elastic._listDeleted.size( ) );
         assertTrue( elastic._listDeleted.get( 0 ).contains( "[\"" + DataSourceService.getIdDocument( DATA_SOURCE, "1" ) + "\",\"" + strHistory + "\"]" ),
                 elastic._listDeleted.get( 0 ) );
+    }
+
+    /**
+     * A server that does not know the reading of the identifiers: the document of the resource is deleted all the same. Another failure keeps the deletion for
+     * the next run.
+     *
+     * @throws ElasticClientException
+     *             if the indexing fails
+     */
+    @Test
+    public void testServerWithoutReadingOfTheIdentifiers( ) throws ElasticClientException
+    {
+        ElasticClientException [ ] failure = { new ElasticNotSupportedException( "test", null ) };
+        RecordingElastic elastic = new RecordingElastic( )
+        {
+            @Override
+            public boolean scanIds( String strIndex, String strQuery, IdPredicate predicate ) throws ElasticClientException
+            {
+                throw failure [0];
+            }
+        };
+        FilteringDataSource dataSource = new FilteringDataSource( Set.of( "1" ) )
+        {
+            @Override
+            public String getLinkedDocumentsQuery( List<String> listIdResource )
+            {
+                return "{}";
+            }
+        };
+
+        DataSourceIncrementalService.processIncrementalIndexing( elastic, dataSource, queue( IndexerAction.TASK_CREATE, "1" ), IndexerAction.TASK_CREATE );
+        assertEquals( 1, elastic._listDeleted.size( ) );
+
+        failure [0] = new ElasticClientException( "test", new InvalidResponseStatus( "test", 404, "", null ) );
+        assertThrows( ElasticClientException.class, ( ) -> DataSourceIncrementalService.processIncrementalIndexing( elastic, dataSource,
+                queue( IndexerAction.TASK_CREATE, "1" ), IndexerAction.TASK_CREATE ) );
+        assertEquals( 1, elastic._listDeleted.size( ) );
+    }
+
+    /**
+     * An unexpected failure, as a commit refused by the database, must not leave the transaction open in the thread
+     */
+    @Test
+    public void testUnexpectedFailureEndsTheTransaction( )
+    {
+        RecordingElastic elastic = new RecordingElastic( )
+        {
+            @Override
+            public String deleteByQuery( String strIndex, String strQuery )
+            {
+                throw new IllegalStateException( "test" );
+            }
+        };
+
+        assertThrows( IllegalStateException.class, ( ) -> DataSourceIncrementalService.processIncrementalIndexing( elastic,
+                new FilteringDataSource( Set.of( "1" ) ), queue( IndexerAction.TASK_CREATE, "1" ), IndexerAction.TASK_CREATE ) );
+
+        assertNull( TransactionManager.getCurrentTransaction( DataSourceUtils.getPlugin( ) ) );
     }
 
     private static List<String> queue( int nIdTask, String... ids )

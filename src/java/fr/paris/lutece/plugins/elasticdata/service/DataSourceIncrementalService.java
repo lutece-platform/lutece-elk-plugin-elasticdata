@@ -59,6 +59,7 @@ import fr.paris.lutece.plugins.libraryelastic.business.bulk.BulkRequest;
 import fr.paris.lutece.plugins.libraryelastic.business.bulk.IndexSubRequest;
 import fr.paris.lutece.plugins.libraryelastic.util.Elastic;
 import fr.paris.lutece.plugins.libraryelastic.util.ElasticClientException;
+import fr.paris.lutece.plugins.libraryelastic.util.ElasticNotSupportedException;
 import fr.paris.lutece.util.httpaccess.InvalidResponseStatus;
 import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import fr.paris.lutece.util.sql.TransactionManager;
@@ -71,6 +72,7 @@ public final class DataSourceIncrementalService
     /** Elasticsearch refuses a query of more than 65536 terms by default */
     static final int MAX_DELETE_TERMS = 10000;
     private static final String KEY_LEFT_OUT = "leftOut:";
+    private static final String KEY_LINKED = "linked:";
     private static final RepeatedErrorLog REPEATED_ERRORS = new RepeatedErrorLog( LOGGER );
     private static final String KEY_SEPARATOR = " : ";
     private static final String ERROR_DOCUMENT_MISSING = "document_missing_exception";
@@ -210,23 +212,27 @@ public final class DataSourceIncrementalService
                 IndexerAction.TASK_CREATE, IndexerAction.TASK_MODIFY, IndexerAction.TASK_DELETE
         };
         long timeBegin = System.currentTimeMillis( );
-        ElasticClientException failure = null;
+        Exception failure = null;
         for ( int nTask : taskList )
         {
             try
             {
                 nCount += processIncrementalIndexing( dataSource, IndexerActionHome.getIdResourceIndexerActionsList( dataSource.getId( ), nTask ), nTask );
             }
-            catch( ElasticClientException e )
+            catch( ElasticClientException | RuntimeException e )
             {
                 // the next tasks are done all the same: a refused update must not keep the documents of the deleted resources
                 LOGGER.debug( "Failed task {} of the data source '{}'", nTask, dataSource.getId( ), e );
                 failure = failure == null ? e : failure;
             }
         }
+        if ( failure instanceof RuntimeException )
+        {
+            throw (RuntimeException) failure;
+        }
         if ( failure != null )
         {
-            throw failure;
+            throw (ElasticClientException) failure;
         }
         dataSource.getIndexingStatus( ).getSbLogs( ).append( "Number of documents processed by the incremental service from the Data Source '" )
                 .append( dataSource.getName( ) ).append( "' : " ).append( nCount );
@@ -416,6 +422,11 @@ public final class DataSourceIncrementalService
                     TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
                     throw new ElasticClientException( "ElasticData createByBulk error", e );
                 }
+                catch( RuntimeException e )
+                {
+                    TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
+                    throw e;
+                }
             }
             DataSourceService.updateIndexingStatus( dataSource, nCount );
         }
@@ -476,6 +487,11 @@ public final class DataSourceIncrementalService
                 {
                     TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
                     throw new ElasticClientException( "ElasticData partialUpdate error", e );
+                }
+                catch( RuntimeException e )
+                {
+                    TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
+                    throw e;
                 }
             }
             DataSourceService.updateIndexingStatus( dataSource, nCount );
@@ -575,6 +591,11 @@ public final class DataSourceIncrementalService
                 TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
                 throw new ElasticClientException( "ElasticData deleteByQuery error", e );
             }
+            catch( RuntimeException e )
+            {
+                TransactionManager.rollBack( DataSourceUtils.getPlugin( ) );
+                throw e;
+            }
             DataSourceService.updateIndexingStatus( dataSource, nFirst + listGroup.size( ) );
         }
         return listIdResource.size( );
@@ -599,6 +620,7 @@ public final class DataSourceIncrementalService
 
     /**
      * Add the identifiers of the documents linked to resources, if the data source has some. Several sites may share the index: their documents are left out.
+     * When the server does not support this reading, the documents of the resources are deleted all the same, and an error tells that the linked ones stay.
      * 
      * @param elastic
      *            The Elastic Server
@@ -618,13 +640,23 @@ public final class DataSourceIncrementalService
         if ( StringUtils.isNotBlank( strQuery ) )
         {
             String strPrefix = DataSourceService.getIdDocument( dataSource.getId( ), StringUtils.EMPTY );
-            elastic.scanIds( dataSource.getTargetIndexName( ), strQuery, strId -> {
-                if ( strId.startsWith( strPrefix ) )
-                {
-                    listIdDocument.add( strId );
-                }
-                return true;
-            } );
+            String strKey = KEY_LINKED + dataSource.getId( );
+            try
+            {
+                elastic.scanIds( dataSource.getTargetIndexName( ), strQuery, strId -> {
+                    if ( strId.startsWith( strPrefix ) )
+                    {
+                        listIdDocument.add( strId );
+                    }
+                    return true;
+                } );
+                REPEATED_ERRORS.end( strKey );
+            }
+            catch( ElasticNotSupportedException e )
+            {
+                REPEATED_ERRORS.errorWithoutException( strKey, "The documents linked to the removed resources of the data source '" + dataSource.getId( )
+                        + "' stay in the index: the server must be Elasticsearch 7.12 or later", e );
+            }
         }
     }
 
